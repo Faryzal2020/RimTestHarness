@@ -223,8 +223,8 @@ namespace RimTestHarness
                     var ct = c.GetType();
                     if (ct.Namespace != null && !ct.Namespace.StartsWith("Verse") && !ct.Namespace.StartsWith("RimWorld"))
                     {
-                        var fields = new Dictionary<string, object>();
-                        foreach (var f in ct.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                        var fields = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var f in ct.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                         {
                             try
                             {
@@ -235,7 +235,7 @@ namespace RimTestHarness
                         }
                         foreach (var prop in ct.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                         {
-                            if (prop.GetIndexParameters().Length > 0) continue;
+                            if (prop.GetIndexParameters().Length > 0 || fields.ContainsKey(prop.Name)) continue;
                             try
                             {
                                 var val = prop.GetValue(c);
@@ -675,11 +675,13 @@ namespace RimTestHarness
                 };
             });
 
-            Register("find_cell", "Nearest standable, unroofed-or-roofed cell to x,z. args: x, z, radius (20), clearRadius (0: also require no buildings within r), mapId", a =>
+            Register("find_cell", "Nearest standable, unroofed-or-roofed cell to x,z (defaults to first colonist or map center). args: x, z, radius (20), clearRadius (0: also require no buildings within r), mapId", a =>
             {
                 var map = MapArg(a);
-                var c = CellArg(a, map);
-                float radius = a.Float("radius", 20f);
+                IntVec3 c;
+                if (a.Has("x") && a.Has("z")) c = CellArg(a, map);
+                else c = map.mapPawns?.FreeColonistsSpawned?.FirstOrDefault()?.Position ?? map.Center;
+                float radius = Math.Min(a.Float("radius", 20f), 55f);
                 int clear = a.Int("clearRadius", 0);
                 IntVec3 best = IntVec3.Invalid; float bestD = float.MaxValue;
                 foreach (var cell in GenRadial.RadialCellsAround(c, radius, true))
