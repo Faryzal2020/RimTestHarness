@@ -21,6 +21,13 @@ namespace RimTestHarness
         public Func<object> Result;
     }
 
+    /// <summary>Shared between reload_playdata's long event (worker thread) and its stepped job (main thread).</summary>
+    sealed class ReloadState
+    {
+        public volatile bool Started;
+        public volatile Exception Failure;
+    }
+
     public static class Commands
     {
         public sealed class Def
@@ -359,6 +366,49 @@ namespace RimTestHarness
             });
 
             Register("main_menu", "Return to the main menu (GenScene.GoToMainMenu).", a => { GenScene.GoToMainMenu(); return new { queued = true }; });
+
+            Register("reload_playdata", "Reload all play data in-process the way a language reselect does (one async long event: ClearAllPlayData + LoadAllPlayData). Main menu only; returns when loading has finished. args: timeout_s (300)", a =>
+            {
+                if (Current.ProgramState != ProgramState.Entry) throw new CommandException("reload_playdata works only at the main menu (ProgramState=Entry), not " + Current.ProgramState);
+                if (LongEventHandler.AnyEventNowOrWaiting) throw new CommandException("a long event is running; wait for status.anyLongEvent=false");
+                if (!PlayDataLoader.Loaded) throw new CommandException("play data not loaded yet");
+                int timeoutS = a.Int("timeout_s", 300);
+                if (timeoutS <= 0) throw new CommandException("timeout_s must be > 0");
+                var sw = Stopwatch.StartNew();
+                var state = new ReloadState();
+                // The same long event LanguageDatabase.SelectLanguage queues (decompiled Verse/LanguageDatabase.cs:30-38).
+                LongEventHandler.QueueLongEvent(() =>
+                {
+                    state.Started = true;
+                    try
+                    {
+                        PlayDataLoader.ClearAllPlayData();
+                        PlayDataLoader.LoadAllPlayData();
+                    }
+                    catch (Exception ex)
+                    {
+                        state.Failure = ex;
+                        throw;
+                    }
+                }, "LoadingLongEvent", doAsynchronously: true, null);
+                return new Stepped
+                {
+                    // Finished: our event ran, no long event is left (its ExecuteWhenFinished actions included) and play data is loaded.
+                    Step = () =>
+                    {
+                        bool idle = !LongEventHandler.AnyEventNowOrWaiting;
+                        if (state.Failure != null && idle) throw new CommandException("reload failed: " + state.Failure.Message);
+                        if (state.Started && idle)
+                        {
+                            if (!PlayDataLoader.Loaded) throw new CommandException("reload finished but play data is not loaded; see log level=error");
+                            return true;
+                        }
+                        if (sw.Elapsed.TotalSeconds > timeoutS) throw new CommandException($"reload did not finish within {timeoutS} s (the long event keeps running)");
+                        return false;
+                    },
+                    Result = () => new { reloaded = true, elapsedMs = sw.ElapsedMilliseconds },
+                };
+            });
 
             Register("quit", "Shut the game down. args: exitCode (0). The response is sent before the process exits.", a =>
             {

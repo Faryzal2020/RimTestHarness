@@ -146,6 +146,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 | `load_save` | name | `GameDataSaveLoader.LoadGame`; file must exist in `<savedata>/Saves` (the error lists the saves there); poll `status` until Playing |
 | `new_quicktest_game` | | queues the Play scene with `Current.Game=null` (and `ProgramState=Entry`) so `Root_Play.Start` runs `SetupForQuickTestPlay`; works from the menu or a running game |
 | `main_menu` | | `GenScene.GoToMainMenu()` |
+| `reload_playdata` | timeout_s (300) | main menu only (`ProgramState.Entry`, no long event running): queues the long event a language reselect queues (`LanguageDatabase.SelectLanguage`: `PlayDataLoader.ClearAllPlayData()` + `LoadAllPlayData()`, async) and returns `{reloaded:true, elapsedMs}` once it and its `ExecuteWhenFinished` actions are done. The game builds new `ModContentPack`s but keeps the existing `Mod` instances (bound to the old packs), so `mod_info` lists no `modClasses` afterwards. The HTTP wait is still `timeout_ms` (120 s default): pass a larger one for slow reloads |
 | `pause`, `set_speed` | speed 0-4 or name | `TickManager.Pause()`, `CurTimeSpeed` setter |
 | `tick` | n, budgetMs (250) | pauses, then `TickManager.DoSingleTick()` n times, spread over frames by wall-clock budget; returns ticked/startTick/ticksGame |
 | `dev_mode` | on | `Prefs.DevMode` |
@@ -162,7 +163,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 | `query_things` | id, defName, class, mapId, limit, deep | summary: id, def, class, pos, rot, hp, faction, stack, comps; pawn block (kind, name, dead, downed, drafted, curJob, health); turret block (targets, topRotation, gun, verb, warmup/cooldown, CE ammo/fire mode/active/holdFire, powerOn); `deep` adds inspect strings |
 | `cell_info`, `find_cell` | x, z, radius, clearRadius | terrain/standable/things at a cell; nearest standable cell with a clear radius |
 | `defs` | type, contains, limit, mod | DefDatabase listing; `mod` keeps only defs whose `modContentPack.PackageId` equals it (case-insensitive) |
-| `mod_info` | mod | loaded mods in load order: packageId, name, rootDir, loadOrder, loadFolders, assemblies (name, location), modClasses (`LoadedModManager.ModHandles` types per pack); `mod` is a case-insensitive packageId substring |
+| `mod_info` | mod | loaded mods in load order: packageId, name, rootDir, loadOrder, loadFolders, assemblies (name, location), modClasses (`LoadedModManager.ModHandles` types whose `Content` is this pack); `mod` is a case-insensitive packageId substring |
 | `harmony_patches` | owner | every Harmony patch as `owner\|kind\|Target::Method(ParamTypes)\|Patch::Method`, sorted ordinally; `owner` is a case-insensitive substring |
 | `get_static` | type, member | `member` is a dotted path: static field/property (any visibility), then instance fields/properties; returns `{found, value}` (`ToString()`); unknown type or member is `found:false`, not an error |
 | `power` | id, on | force a `CompPowerTrader` on/off |
