@@ -37,32 +37,44 @@ namespace RimTestHarness
             Application.logMessageReceivedThreaded += OnLog;
         }
 
-        /// <summary>Copies what Verse.Log already holds (lines logged before this mod loaded, e.g. Harmony's banner) into the ring.</summary>
+        /// <summary>
+        /// Copies what Verse.Log already holds (lines logged before this mod loaded, e.g. Harmony's banner) into the ring.
+        /// Verse.Log keeps off-main-thread lines (all of mod loading) in a private offThreadMessages queue that it only drains
+        /// into Messages on the main thread, so both are copied: Messages first, then a non-destructive snapshot of the queue.
+        /// </summary>
         static void Backfill()
         {
+            var all = new List<LogMessage>();
+            try { all.AddRange(Log.Messages); }
+            catch (Exception ex) { Debug.Log("[RimTestHarness] log backfill (Messages) failed: " + ex.Message); }
             try
             {
-                lock (gate)
+                var f = typeof(Log).GetField("offThreadMessages", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+                var q = f?.GetValue(null) as System.Collections.Concurrent.ConcurrentQueue<LogMessage>;
+                if (q == null) Debug.LogWarning("[RimTestHarness] Verse.Log.offThreadMessages not found; early log backfill covers Log.Messages only");
+                else all.AddRange(q.ToArray());
+            }
+            catch (Exception ex) { Debug.LogWarning("[RimTestHarness] log backfill (offThreadMessages) failed: " + ex.Message); }
+
+            lock (gate)
+            {
+                foreach (var m in all)
                 {
-                    foreach (var m in Log.Messages)
+                    byte t = m.type switch
                     {
-                        byte t = m.type switch
-                        {
-                            LogMessageType.Message => (byte)0,
-                            LogMessageType.Warning => (byte)1,
-                            _ => (byte)2,
-                        };
-                        int n = Math.Max(1, m.repeats);
-                        for (int i = 0; i < n; i++)
-                        {
-                            ring[next % Capacity] = new Entry { seq = next, type = t, text = m.text, stack = m.StackTrace, at = DateTime.UtcNow, early = true };
-                            next++;
-                            if (t == 0) Messages++; else if (t == 1) Warnings++; else Errors++;
-                        }
+                        LogMessageType.Message => (byte)0,
+                        LogMessageType.Warning => (byte)1,
+                        _ => (byte)2,
+                    };
+                    int n = Math.Max(1, m.repeats);
+                    for (int i = 0; i < n; i++)
+                    {
+                        ring[next % Capacity] = new Entry { seq = next, type = t, text = m.text, stack = m.StackTrace, at = DateTime.UtcNow, early = true };
+                        next++;
+                        if (t == 0) Messages++; else if (t == 1) Warnings++; else Errors++;
                     }
                 }
             }
-            catch (Exception ex) { Debug.Log("[RimTestHarness] log backfill failed: " + ex.Message); }
         }
 
         static void OnLog(string condition, string stackTrace, LogType type)
