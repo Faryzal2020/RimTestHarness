@@ -18,6 +18,7 @@ test('diffErrors counts expected errors and reports a wrong count', () => {
 test('getPath walks objects and arrays', () => {
   assert.equal(getPath({ a: { b: [{ c: 5 }] } }, 'a.b.0.c'), 5);
   assert.equal(getPath({ a: 1 }, 'a.x.y'), undefined);
+  assert.equal(getPath({ a: { b: [1, 2, 3] } }, 'a.b.length'), 3, 'array length is addressable');
 });
 test('checkExpect supports literal, range and contains', () => {
   const probes = { mode: { found: true, value: 'CE' }, defs: { count: 3 }, wins: { windows: [{ type: 'Dialog_MessageBox' }] } };
