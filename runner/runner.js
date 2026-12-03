@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { normalizeError, diffErrors, checkExpect } from './matrix-lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOD_ROOT = path.resolve(__dirname, '..');
@@ -46,7 +47,7 @@ function kvArgs(pos, opts) {
   for (const [k, v] of Object.entries(opts)) if (!RUNNER_OPTS.has(k)) args[k] = typeof v === 'string' ? autoCast(v) : v;
   return args;
 }
-const RUNNER_OPTS = new Set(['json', 'savedata', 'port', 'timeout', 'db', 'run', 'table', 'raw', 'game', 'exe', 'mods', 'windowed', 'quicktest', 'wait', 'extra', 'version', 'help', 'session', 'follow']);
+const RUNNER_OPTS = new Set(['json', 'savedata', 'port', 'timeout', 'db', 'run', 'table', 'raw', 'game', 'exe', 'mods', 'windowed', 'quicktest', 'wait', 'extra', 'version', 'help', 'session', 'follow', 'out', 'only']);
 
 // ------------------------------------------------------------------ session
 function sessionDirFromOpts(opts) {
@@ -149,7 +150,8 @@ function findGameExe(gameRoot, opts) {
   return hit;
 }
 
-async function cmdLaunch(opts) {
+// Prepares the savedata folder, starts the detached supervisor and returns the session (does not wait).
+function startGame(opts) {
   const gameRoot = opts.game ? path.resolve(opts.game) : DEFAULT_GAME_ROOT;
   const exe = findGameExe(gameRoot, opts);
   const rawMods = opts.mods ? String(opts.mods).split(',').map(s => s.trim()).filter(Boolean) : DEFAULT_MODS;
@@ -179,7 +181,12 @@ async function cmdLaunch(opts) {
   writeSession(savedata, session);
   console.error(`launched supervisor pid ${sup.pid}: ${exe} ${args.join(' ')}`);
   console.error(`savedata: ${savedata}`);
+  return session;
+}
 
+async function cmdLaunch(opts) {
+  const session = startGame(opts);
+  const savedata = session.savedata;
   const wait = opts.wait ?? 'playing';
   const timeoutS = Number(opts.timeout ?? 300);
   if (wait === 'none') { print(session); return; }
@@ -237,8 +244,166 @@ async function killSession(session, reason) {
   console.error(`killed game (${reason}); pids ${pids.join(',')}`);
 }
 
+// Asks the game to exit and waits for exit.json; kills the game if it does not exit in time.
+async function quitGame(session, code, timeoutMs) {
+  const r = await callOrThrow(session, 'quit', { exitCode: code }, timeoutMs);
+  const exitFile = path.join(session.savedata, 'exit.json');
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs && !fs.existsSync(exitFile)) await sleep(250);
+  if (!fs.existsSync(exitFile)) { console.error('game did not exit in time; killing'); await killSession(session, 'quit-timeout'); return { requested: r, exit: null }; }
+  return { requested: r, exit: JSON.parse(fs.readFileSync(exitFile, 'utf8')) };
+}
+
 function tailFile(file, n) {
   try { const lines = fs.readFileSync(file, 'utf8').split('\n'); return lines.slice(-n).join('\n'); } catch { return `(no ${file})`; }
+}
+
+// ------------------------------------------------------------------ matrix
+const MATRIX_DEFAULT_PORT = 18620;
+const MATRIX_DEFAULTS = { wait: 'menu', quicktest: false, timeout: 400, extra: '' };
+
+function gameRunning(exe) {
+  if (IS_WIN) return false;
+  try { execFileSync('pgrep', ['-f', exe], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+// Only one game instance at a time: a game we did not start is waited for, never killed.
+async function waitForNoGame(exe, maxMs = 15 * 60 * 1000) {
+  const t0 = Date.now(); let said = false;
+  while (gameRunning(exe)) {
+    if (!said) { console.error('matrix: another game instance is running; waiting for it to exit'); said = true; }
+    if (Date.now() - t0 > maxMs) throw new Error('another game instance is still running');
+    await sleep(2000);
+  }
+}
+function safeName(name) { return String(name).replace(/[^A-Za-z0-9._-]/g, '_'); }
+
+// Launches one game with the given settings, runs `body(session)` once the wait target is reached,
+// then quits the game. The game is never left running, whatever happens.
+async function withGame(cfg, savedata, port, opts, body) {
+  const sessionOpts = {
+    game: opts.game, exe: opts.exe, version: opts.version,
+    mods: cfg.mods.join(','), extra: cfg.extra || undefined, quicktest: cfg.quicktest ? true : false,
+    savedata, port,
+  };
+  fs.mkdirSync(savedata, { recursive: true });
+  for (const f of cfg.files ?? []) {
+    const target = path.resolve(savedata, f.path);
+    if (target !== savedata && !target.startsWith(savedata + path.sep)) throw new Error(`file path escapes the savedata folder: ${f.path}`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, f.content ?? '');
+  }
+  const gameRoot = opts.game ? path.resolve(opts.game) : DEFAULT_GAME_ROOT;
+  await waitForNoGame(findGameExe(gameRoot, opts));
+  const session = startGame(sessionOpts);
+  currentSession = session;
+  try {
+    await waitFor(session, cfg.wait, cfg.timeout * 1000);
+    const live = readSession({ savedata, port });
+    return await body(live);
+  } finally {
+    try {
+      const s = readSession({ savedata, port });
+      if (s.port && !fs.existsSync(path.join(savedata, 'exit.json'))) await quitGame(s, 0, 30000).catch(() => { });
+      const left = readSession({ savedata });
+      if ([left.pid, left.supervisorPid].some(pidAlive)) await killSession(session, 'matrix-cleanup');
+    } catch (e) { console.error('matrix: cleanup problem: ' + (e.message || e)); }
+    currentSession = null;
+  }
+}
+let currentSession = null;
+
+async function collectErrors(session) {
+  const r = await callOrThrow(session, 'log', { level: 'error', limit: 20000 }, 60000);
+  return (r.entries ?? []).map(e => String(e.text ?? ''));
+}
+
+function mergedConfig(spec, item) {
+  const d = { ...MATRIX_DEFAULTS, ...(spec.defaults ?? {}) };
+  const cfg = { ...d };
+  for (const k of ['mods', 'extra', 'wait', 'quicktest', 'timeout', 'files']) if (item[k] !== undefined) cfg[k] = item[k];
+  if (!Array.isArray(cfg.mods) || !cfg.mods.length) throw new Error('mods must be a non-empty array');
+  return cfg;
+}
+
+async function runControl(spec, name, runDir, port, opts) {
+  const cfg = mergedConfig(spec, spec.controls[name]);
+  return withGame(cfg, path.join(runDir, safeName(name)), port, opts, async (session) => ({ errors: await collectErrors(session) }));
+}
+
+async function runCase(spec, c, controlResults, runDir, port, opts, usedDirs) {
+  const result = { name: c.name, pass: false, failures: [], errorsTotal: 0, unexpectedErrors: [], probes: {} };
+  try {
+    if (!c.name || typeof c.name !== 'string') throw new Error('case has no name');
+    let baselineErrors = [];
+    if (c.baseline !== undefined) {
+      const b = controlResults[c.baseline];
+      if (!b) throw new Error(`baseline control '${c.baseline}' is not defined in the spec`);
+      if (b.error) throw new Error(`baseline control '${c.baseline}' failed: ${b.error}`);
+      baselineErrors = b.errors;
+    }
+    const cfg = mergedConfig(spec, c);
+    let dirName = safeName(c.name); while (usedDirs.has(dirName)) dirName += '_case'; usedDirs.add(dirName);
+    const expect = c.expect ?? {};
+    await withGame(cfg, path.join(runDir, dirName), port, opts, async (session) => {
+      for (const p of c.probes ?? []) {
+        const r = await call(session, p.cmd, p.args ?? {}, 120000);
+        if (r.ok) result.probes[p.as] = r.result;
+        else { result.probes[p.as] = { error: r.error, type: r.type }; result.failures.push(`probe '${p.as}' (${p.cmd}) failed: ${r.error}`); }
+      }
+      const errors = await collectErrors(session);
+      result.errorsTotal = errors.length;
+      const d = diffErrors(errors, baselineErrors, expect.errorsMatching ?? []);
+      result.unexpectedErrors = d.unexpected;
+      result.failures.push(...d.matchFailures);
+      if (typeof expect.unexpectedErrors === 'number' && d.unexpected.length !== expect.unexpectedErrors)
+        result.failures.push(`unexpected errors: expected ${expect.unexpectedErrors}, got ${d.unexpected.length}`);
+      result.failures.push(...checkExpect(result.probes, expect.probes ?? {}));
+    });
+  } catch (e) {
+    result.failures.push(`case failed to run: ${e.message || e}`.split('\n')[0]);
+  }
+  result.pass = result.failures.length === 0;
+  return result;
+}
+
+async function cmdMatrix(specFile, opts) {
+  if (!specFile) throw new Error('usage: matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName]');
+  const spec = JSON.parse(fs.readFileSync(path.resolve(specFile), 'utf8'));
+  if (!spec || !Array.isArray(spec.cases)) throw new Error('malformed spec: "cases" array is required');
+  spec.controls = spec.controls ?? {};
+  const port = Number(opts.port ?? MATRIX_DEFAULT_PORT);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '_');
+  const runDir = path.join(__dirname, 'runs', `matrix_${stamp}`);
+  fs.mkdirSync(runDir, { recursive: true });
+  const report = { startedAt: new Date().toISOString(), controls: {}, cases: [] };
+  const controlResults = {};
+  const usedDirs = new Set(Object.keys(spec.controls).map(safeName));
+  const cases = spec.cases.filter(c => !opts.only || c?.name === opts.only);
+  if (opts.only && !cases.length) throw new Error(`no case named '${opts.only}'`);
+  const writeReport = () => { if (opts.out) { fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true }); fs.writeFileSync(path.resolve(opts.out), JSON.stringify(report, null, 2)); } };
+  const onSig = async () => { if (currentSession) await killSession(currentSession, 'interrupted').catch(() => { }); process.exit(130); };
+  process.on('SIGINT', onSig); process.on('SIGTERM', onSig);
+
+  for (const c of cases) {
+    const name = c?.baseline;
+    if (name === undefined || controlResults[name] || !spec.controls[name]) continue;
+    console.error(`matrix: control '${name}'`);
+    try { controlResults[name] = await runControl(spec, name, runDir, port, opts); }
+    catch (e) { controlResults[name] = { errors: [], error: String(e.message || e).split('\n')[0] }; }
+    report.controls[name] = controlResults[name].error ? { errors: [], error: controlResults[name].error } : { errors: controlResults[name].errors };
+  }
+  for (const c of cases) {
+    console.error(`matrix: case '${c?.name}'`);
+    const r = await runCase(spec, c ?? {}, controlResults, runDir, port, opts, usedDirs);
+    report.cases.push(r);
+    console.error(`matrix: ${r.name}: ${r.pass ? 'PASS' : 'FAIL'}${r.failures.length ? '\n  ' + r.failures.join('\n  ') : ''}`);
+    writeReport();
+  }
+  writeReport();
+  const failed = report.cases.filter(c => !c.pass).length;
+  console.error(`matrix: ${report.cases.length - failed}/${report.cases.length} passed; savedata under ${runDir}`);
+  if (!opts.out) print(report);
+  process.exitCode = failed ? 1 : 0;
 }
 
 // ------------------------------------------------------------------ sql
@@ -273,6 +438,7 @@ function print(obj) { console.log(JSON.stringify(obj, (k, v) => typeof v === 'bi
 const HELP = `RimTestHarness runner
   launch [--mods=a,b,c] [--savedata=DIR] [--port=N] [--windowed=WxH] [--no-quicktest] [--timeout=S] [--wait=playing|menu|port|none] [--extra="-Verbose"]
          [--game=GAME_ROOT] [--exe=PATH_TO_GAME_BINARY]   (or env RIMTEST_GAME_EXE)
+  matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName]   one game per case, errors minus control run
   stop                         kill the game and supervisor of the current session
   wait [playing|menu|port] [--timeout=S]
   status | help                harness status / command list
@@ -292,6 +458,7 @@ async function main() {
   if (!cmd || cmd === '--help' || opts.help) { console.log(HELP); return; }
   if (cmd === '_supervise') return cmdSupervise(pos);
   if (cmd === 'launch') return cmdLaunch(opts);
+  if (cmd === 'matrix') return cmdMatrix(pos[0], opts);
 
   const session = readSession(opts);
   const timeoutMs = Number(opts.timeout ?? 120) * 1000;
@@ -313,15 +480,7 @@ async function main() {
     case 'samples': return print(await callOrThrow(session, 'samples', { ...firstNum(pos, 'projId'), ...kvArgs(rest(pos), opts) }, timeoutMs));
     case 'telemetry-start': return print(await callOrThrow(session, 'telemetry_start', { ...(pos[0] ? { runId: pos[0] } : {}), ...kvArgs(pos.slice(1), opts) }, timeoutMs));
     case 'telemetry-stop': return print(await callOrThrow(session, 'telemetry_stop', {}, timeoutMs));
-    case 'quit': {
-      const code = Number(pos[0] ?? 0);
-      const r = await callOrThrow(session, 'quit', { exitCode: code }, timeoutMs);
-      const exitFile = path.join(session.savedata, 'exit.json');
-      const t0 = Date.now();
-      while (Date.now() - t0 < timeoutMs && !fs.existsSync(exitFile)) await sleep(250);
-      if (!fs.existsSync(exitFile)) { console.error('game did not exit in time; killing'); await killSession(session, 'quit-timeout'); return print({ requested: r, exit: null }); }
-      return print({ requested: r, exit: JSON.parse(fs.readFileSync(exitFile, 'utf8')) });
-    }
+    case 'quit': return print(await quitGame(session, Number(pos[0] ?? 0), timeoutMs));
     default: {
       const name = cmd.replace(/-/g, '_');
       const args = kvArgs(pos, opts);

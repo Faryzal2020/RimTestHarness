@@ -105,6 +105,37 @@ RimWorld.app/Contents/MacOS/RimWorld -Headless -quicktest -NoCrashDialog -saveda
 
 The HTTP protocol is `POST http://127.0.0.1:<port>/<command>` with a JSON object body (or `POST /` with `{"cmd","args","timeout_ms"}`); `GET /help` lists commands. Every response is `{"ok":true,"result":...}` or `{"ok":false,"error":"...","type":"..."}`. Commands run on the main thread (Harmony postfix on `Verse.Root.Update`, which both `Root_Entry.Update` and `Root_Play.Update` call via `base.Update()`, in headless mode too) unless marked off-thread; exceptions are caught and returned, never thrown into the game loop.
 
+## Matrix runs
+
+`node runner.js matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName]` launches the game once per control and per case (sequentially, default port 18620, each game quit before the next starts and never left running on failure or timeout), subtracts the errors seen in a control run, runs probe commands and checks expectations. Exit code 0 when every case passes, 1 otherwise. Savedata goes to `runner/runs/matrix_<stamp>/<control-or-case-name>`. Without `--out` the report is printed to stdout. If another game instance is running the matrix waits for it to exit.
+
+```json
+{
+  "defaults": { "wait": "menu", "quicktest": false, "timeout": 400, "extra": "" },
+  "controls": { "ce": { "mods": ["ludeon.rimworld", "..."], "extra": "" } },
+  "cases": [{
+    "name": "example",
+    "mods": ["..."],
+    "extra": "-Flag",
+    "wait": "playing", "quicktest": true,
+    "baseline": "ce",
+    "files": [{ "path": "Config/Some.xml", "content": "<xml/>" }],
+    "probes": [{ "as": "mode", "cmd": "get_static", "args": { "type": "T", "member": "M" } }],
+    "expect": {
+      "unexpectedErrors": 0,
+      "errorsMatching": [{ "pattern": "^regex", "count": 1 }],
+      "probes": { "mode.value": "CE", "defs.count": { "min": 1 }, "wins": { "contains": "Dialog_MessageBox" } }
+    }
+  }]
+}
+```
+
+`extra`, `wait`, `quicktest`, `baseline`, `files`, `probes`, `expect` are optional per case (`wait`, `quicktest`, `timeout`, `extra` fall back to `defaults`). `files` are written under the case's savedata before launch (paths must stay inside it). A control named in `baseline` is run once and reused; a case without `baseline` treats every error as unexpected.
+
+Errors are collected with `log level=error limit=20000` after the wait target is reached and after the probes. An error whose first line matches an `errorsMatching` pattern is counted for it (`count` must match exactly) and is never unexpected; any other error is unexpected when its normalised text (first line, digit runs replaced by `#`) is absent from the control's normalised errors. `unexpectedErrors`, when given, must equal the number of unexpected errors. Probe expectations address `probes` by dotted path (numeric segments index arrays): a literal means deep equality, `{min,max}` a numeric range, `{contains}` a substring of the JSON of the value.
+
+Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name, pass, failures: string[], errorsTotal, unexpectedErrors: string[], probes: { <as>: <result> } }] }`. A case that cannot run (undefined baseline, malformed case, launch timeout, game exit, failed probe command) is reported as failed with the reason in `failures`; a failed control additionally carries an `error` string and fails its dependent cases.
+
 ## Commands
 
 | Command | Arguments | Notes |

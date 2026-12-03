@@ -1,0 +1,16 @@
+{
+  "controls": { "plain": { "mods": ["ludeon.rimworld", "brrainz.harmony", "rimtestharness.harness"] } },
+  "cases": [{
+    "name": "same-as-control",
+    "mods": ["ludeon.rimworld", "brrainz.harmony", "rimtestharness.harness"],
+    "baseline": "plain",
+    "files": [{ "path": "Config/RthSeed.txt", "content": "seed" }],
+    "probes": [{ "as": "h", "cmd": "mod_info", "args": { "mod": "rimtestharness" } }],
+    "expect": { "unexpectedErrors": 0, "probes": { "h.mods.0.packageId": "rimtestharness.harness" } }
+  }, {
+    "name": "must-fail",
+    "mods": ["ludeon.rimworld", "brrainz.harmony", "rimtestharness.harness"],
+    "baseline": "plain",
+    "expect": { "errorsMatching": [{ "pattern": "^this error never happens", "count": 1 }] }
+  }]
+}
