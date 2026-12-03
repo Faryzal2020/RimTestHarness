@@ -130,7 +130,10 @@ The HTTP protocol is `POST http://127.0.0.1:<port>/<command>` with a JSON object
 | `place_blueprint` | defName, x, z, rot, stuff | `GenConstruct.CanPlaceBlueprintAt` then `PlaceBlueprintForBuild`; stuff validated like `spawn_thing`; an identical blueprint on the cell is replaced (vanilla behaviour) |
 | `query_things` | id, defName, class, mapId, limit, deep | summary: id, def, class, pos, rot, hp, faction, stack, comps; pawn block (kind, name, dead, downed, drafted, curJob, health); turret block (targets, topRotation, gun, verb, warmup/cooldown, CE ammo/fire mode/active/holdFire, powerOn); `deep` adds inspect strings |
 | `cell_info`, `find_cell` | x, z, radius, clearRadius | terrain/standable/things at a cell; nearest standable cell with a clear radius |
-| `defs` | type, contains, limit | DefDatabase listing |
+| `defs` | type, contains, limit, mod | DefDatabase listing; `mod` keeps only defs whose `modContentPack.PackageId` equals it (case-insensitive) |
+| `mod_info` | mod | loaded mods in load order: packageId, name, rootDir, loadOrder, loadFolders, assemblies (name, location), modClasses (`LoadedModManager.ModHandles` types per pack); `mod` is a case-insensitive packageId substring |
+| `harmony_patches` | owner | every Harmony patch as `owner\|kind\|Target::Method(ParamTypes)\|Patch::Method`, sorted ordinally; `owner` is a case-insensitive substring |
+| `get_static` | type, member | `member` is a dotted path: static field/property (any visibility), then instance fields/properties; returns `{found, value}` (`ToString()`); unknown type or member is `found:false`, not an error |
 | `power` | id, on | force a `CompPowerTrader` on/off |
 | `screenshot` | path | `ScreenCapture.CaptureScreenshot`; windowed only, refused headless |
 | `quit` | exitCode | responds first, then 400 ms later `SteamManager.ShutdownSteam()` + `Application.Quit(exitCode)`; the host's quit handler passes `UnityRuntime.App.ExitCode` to the process exit |

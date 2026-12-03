@@ -703,7 +703,7 @@ namespace RimTestHarness
                 return new { x = best.x, z = best.z, distance = Math.Sqrt(bestD), terrain = best.GetTerrain(map)?.defName };
             });
 
-            Register("defs", "List def names of a Def type. args: type (ThingDef), contains, limit (200)", a =>
+            Register("defs", "List def names of a Def type. args: type (ThingDef), contains, limit (200), mod (exact packageId, case-insensitive)", a =>
             {
                 var typeName = a.Str("type", "ThingDef");
                 var type = GenTypes.GetTypeInAnyAssembly(typeName) ?? GenTypes.GetTypeInAnyAssembly("Verse." + typeName) ?? GenTypes.GetTypeInAnyAssembly("RimWorld." + typeName)
@@ -712,9 +712,11 @@ namespace RimTestHarness
                 var all = (System.Collections.IEnumerable)dbType.GetProperty("AllDefs").GetValue(null);
                 var contains = a.Str("contains");
                 int limit = a.Int("limit", 200);
+                var mod = a.Str("mod");
                 var list = new List<object>();
                 foreach (Verse.Def d in all)
                 {
+                    if (mod != null && !string.Equals(d.modContentPack?.PackageId, mod, StringComparison.OrdinalIgnoreCase)) continue;
                     if (contains != null && d.defName.IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0 && (d.label == null || d.label.IndexOf(contains, StringComparison.OrdinalIgnoreCase) < 0)) continue;
                     list.Add(new { d.defName, d.label, mod = d.modContentPack?.PackageId });
                     if (list.Count >= limit) break;
@@ -796,6 +798,7 @@ namespace RimTestHarness
                 return new { selectedCount = sel.NumSelected, selectedId = t?.thingIDNumber, def = t?.def?.defName };
             });
 
+            ModCommands.Register();
             TurretCommands.RegisterAll();
             Telemetry.TelemetryCommands.RegisterAll();
         }
