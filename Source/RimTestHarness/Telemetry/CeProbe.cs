@@ -19,7 +19,7 @@ namespace RimTestHarness.Telemetry
     ///   ThingWithComps.Destroy(DestroyMode) prefix, filtered to ProjectileCE          Verse/ThingWithComps.cs:323 (ProjectileCE : ThingWithComps, does not override Destroy)
     ///   Building_TurretGunCE.Tick() / BeginBurst() / BurstComplete()                 Building_TurretGunCE.cs:398,633,674
     ///   CompAmmoUser.LoadAmmo(Thing ammo, bool emptyMag)                             CompAmmoUser.cs:798
-    ///   AbsolutelyMoreCannons.CompTurretModeSwap.TrySwapMode() (AMC, optional)       AMC source CompTurretModeSwap.cs:90
+    ///   AbsolutelyMoreCannons.CompTurretModeSwap.TrySwapMode() (AMC, optional, late)  AMC source CompTurretModeSwap.cs:90 (see TryInstallAmcHook)
     /// Fields read: exactPosition (private Vector3, backing ExactPosition/Height), shotAngle, shotRotation, shotSpeed,
     ///   FlightTicks, intTicksToImpact, launcher, intendedTarget (ProjectileCE.cs:104-122,66-68,86,100);
     ///   burstWarmupTicksLeft, burstCooldownTicksLeft, isReloading, top (Building_TurretGunCE.cs:28,30,62; TurretTop.CurRotation RimWorld/TurretTop.cs:28)
@@ -56,7 +56,6 @@ namespace RimTestHarness.Telemetry
             tProj = Reflect.T("CombatExtended.ProjectileCE");
             tTurret = Reflect.T("CombatExtended.Building_TurretGunCE");
             tAmmoUser = Reflect.T("CombatExtended.CompAmmoUser");
-            tModeSwap = Reflect.T("AbsolutelyMoreCannons.CompTurretModeSwap");
             if (tProj == null || tTurret == null)
             {
                 InstallLog = "CombatExtended types not found; probe disabled";
@@ -84,7 +83,6 @@ namespace RimTestHarness.Telemetry
                     gCurrentAmmo = Reflect.Getter<Def>(tAmmoUser, "CurrentAmmo");
                 }
 
-                var self = typeof(CeProbe);
                 Patch(harmony, AccessTools.Method(tProj, "Launch", new[] { typeof(Thing), typeof(Vector2), typeof(Thing) }), postfix: nameof(Post_Launch));
                 Patch(harmony, AccessTools.Method(tProj, "Tick", Type.EmptyTypes), postfix: nameof(Post_ProjTick));
                 Patch(harmony, AccessTools.Method(tProj, "Impact", new[] { typeof(Thing) }), postfix: nameof(Post_Impact));
@@ -93,12 +91,6 @@ namespace RimTestHarness.Telemetry
                 Patch(harmony, AccessTools.Method(tTurret, "BeginBurst", Type.EmptyTypes), postfix: nameof(Post_BeginBurst));
                 Patch(harmony, AccessTools.Method(tTurret, "BurstComplete", Type.EmptyTypes), postfix: nameof(Post_BurstComplete));
                 if (tAmmoUser != null) Patch(harmony, AccessTools.Method(tAmmoUser, "LoadAmmo", new[] { typeof(Thing), typeof(bool) }), postfix: nameof(Post_LoadAmmo));
-                if (tModeSwap != null)
-                {
-                    var swap = AccessTools.Method(tModeSwap, "TrySwapMode");
-                    if (swap != null) harmony.Patch(swap, prefix: new HarmonyMethod(self, nameof(Pre_ModeSwap)), postfix: new HarmonyMethod(self, nameof(Post_ModeSwap)));
-                    InstallLog += swap != null ? "AMC CompTurretModeSwap.TrySwapMode patched; " : "AMC TrySwapMode not found; ";
-                }
                 Available = true;
                 InstallLog += "CE probe installed";
             }
@@ -107,6 +99,34 @@ namespace RimTestHarness.Telemetry
                 Available = false;
                 InstallLog = "CE probe install failed: " + ex;
                 Log.Error("[RimTestHarness] " + InstallLog);
+            }
+        }
+
+        static bool amcHookDone;
+
+        /// <summary>
+        /// Patches AMC's CompTurretModeSwap.TrySwapMode once AMC's types exist. AMC's code is loaded by AMC's own loader mod
+        /// class, and the game constructs mod classes in no fixed order, so this is not done from the harness constructor:
+        /// HarnessMod calls it when loading has finished, telemetry_start calls it again. Idempotent; without CE or AMC
+        /// nothing is patched. Main thread only.
+        /// </summary>
+        public static void TryInstallAmcHook(Harmony harmony)
+        {
+            if (amcHookDone || !Available || harmony == null) return;
+            try
+            {
+                tModeSwap = Reflect.T("AbsolutelyMoreCannons.CompTurretModeSwap");
+                if (tModeSwap == null) return;
+                amcHookDone = true;
+                var swap = AccessTools.Method(tModeSwap, "TrySwapMode");
+                if (swap != null) harmony.Patch(swap, prefix: new HarmonyMethod(typeof(CeProbe), nameof(Pre_ModeSwap)), postfix: new HarmonyMethod(typeof(CeProbe), nameof(Post_ModeSwap)));
+                InstallLog += swap != null ? "; AMC CompTurretModeSwap.TrySwapMode patched" : "; AMC TrySwapMode not found";
+            }
+            catch (Exception ex)
+            {
+                amcHookDone = true;
+                InstallLog += "; AMC hook install failed: " + ex.Message;
+                Log.Warning("[RimTestHarness] AMC mode-swap hook not installed: " + ex.Message);
             }
         }
 

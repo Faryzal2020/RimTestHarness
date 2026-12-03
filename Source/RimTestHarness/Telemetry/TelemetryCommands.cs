@@ -24,6 +24,7 @@ namespace RimTestHarness.Telemetry
                 int tick = Current.Game?.tickManager?.TicksGame ?? -1;
                 var meta = "note=" + (a.Str("note") ?? "") + "|version=" + VersionControl.CurrentVersionStringWithRev + "|mods=" + string.Join(",", LoadedModManager.RunningModsListForReading.Select(m => m.PackageId)) + "|ceProbe=" + CeProbe.Available;
                 var store = new TelemetryStore(runId, TelemetryDir, tick, meta);
+                CeProbe.TryInstallAmcHook(HarnessMod.Harmony);
                 CeProbe.ResetPerRunState();
                 TelemetryStore.Instance = store;
                 TelemetryStore.Active = true;

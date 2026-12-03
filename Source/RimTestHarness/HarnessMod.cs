@@ -31,6 +31,7 @@ namespace RimTestHarness
                 LogCapture.Install();
                 MainThread.Install(Harmony);
                 Telemetry.CeProbe.TryInstall(Harmony);
+                LongEventHandler.ExecuteWhenFinished(() => Telemetry.CeProbe.TryInstallAmcHook(Harmony));
                 Telemetry.CeHeadlessShim.TryInstall(Harmony);
                 HeadlessLongEvents.TryInstall(Harmony);
                 Commands.RegisterAll();
