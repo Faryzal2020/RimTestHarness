@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Verse;
 
 namespace RimTestHarness
 {
@@ -18,6 +19,7 @@ namespace RimTestHarness
             public string text;
             public string stack;
             public DateTime at;
+            public bool early; // true when copied from Verse.Log.Messages (logged before the harness loaded)
         }
 
         const int Capacity = 50000;
@@ -31,7 +33,36 @@ namespace RimTestHarness
         {
             if (installed) return;
             installed = true;
+            Backfill();
             Application.logMessageReceivedThreaded += OnLog;
+        }
+
+        /// <summary>Copies what Verse.Log already holds (lines logged before this mod loaded, e.g. Harmony's banner) into the ring.</summary>
+        static void Backfill()
+        {
+            try
+            {
+                lock (gate)
+                {
+                    foreach (var m in Log.Messages)
+                    {
+                        byte t = m.type switch
+                        {
+                            LogMessageType.Message => (byte)0,
+                            LogMessageType.Warning => (byte)1,
+                            _ => (byte)2,
+                        };
+                        int n = Math.Max(1, m.repeats);
+                        for (int i = 0; i < n; i++)
+                        {
+                            ring[next % Capacity] = new Entry { seq = next, type = t, text = m.text, stack = m.StackTrace, at = DateTime.UtcNow, early = true };
+                            next++;
+                            if (t == 0) Messages++; else if (t == 1) Warnings++; else Errors++;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Debug.Log("[RimTestHarness] log backfill failed: " + ex.Message); }
         }
 
         static void OnLog(string condition, string stackTrace, LogType type)
@@ -74,6 +105,7 @@ namespace RimTestHarness
                         text = e.text,
                         stack = includeStack ? e.stack : null,
                         at = e.at.ToString("o"),
+                        early = e.early,
                     });
                 }
                 return new { entries = list, next = cursor, total = next, errors = Errors, warnings = Warnings, messages = Messages, truncated = since < next - Capacity };
