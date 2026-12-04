@@ -856,9 +856,21 @@ namespace RimTestHarness
                 return new { selectedCount = sel.NumSelected, selectedId = t?.thingIDNumber, def = t?.def?.defName };
             });
 
+            Register("destroy_thing", "Destroy a spawned thing. args: id, mode (Vanish; a Verse.DestroyMode name: Vanish, KillFinalize, Deconstruct, Refund, ...)", a =>
+            {
+                var t = ReqThing(a);
+                var name = a.Str("mode", "Vanish");
+                if (!Enum.TryParse<DestroyMode>(name, true, out var mode) || !Enum.IsDefined(typeof(DestroyMode), mode))
+                    throw new CommandException($"unknown DestroyMode '{name}'. Valid: {string.Join(", ", Enum.GetNames(typeof(DestroyMode)))}");
+                t.Destroy(mode);
+                return new { destroyed = true, mode = mode.ToString() };
+            });
+
             ModCommands.Register();
             DefCommands.RegisterAll();
             TurretCommands.RegisterAll();
+            UiCommands.RegisterAll();
+            EconomyCommands.RegisterAll();
             Telemetry.TelemetryCommands.RegisterAll();
         }
 
@@ -894,9 +906,9 @@ namespace RimTestHarness
 
         // ------------------------------------------------------------------ windows
 
-        sealed class MenuOpt { public string label; public bool disabled; public bool tool; public Action invoke; }
+        internal sealed class MenuOpt { public string label; public bool disabled; public bool tool; public Action invoke; }
 
-        static List<MenuOpt> MenuOptions(Window w)
+        internal static List<MenuOpt> MenuOptions(Window w)
         {
             if (w is FloatMenu fm)
             {
@@ -934,7 +946,7 @@ namespace RimTestHarness
             return ws.Select((w, i) => WindowSummary(w, i)).ToList();
         }
 
-        static List<object> OpenedWindows(List<Window> before)
+        internal static List<object> OpenedWindows(List<Window> before)
         {
             var now = Find.WindowStack.Windows;
             var list = new List<object>();

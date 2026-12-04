@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using RimWorld;
 using Verse;
 
 namespace RimTestHarness
@@ -129,6 +130,13 @@ namespace RimTestHarness
             if (v is decimal) return v;
             if (v is Verse.Def d) return d.GetType().Name + ":" + d.defName;
             if (v is Type ty) return NeutralName(ty);
+            // A ThingFilter keeps its allowed defs in a non-public set, so the public-field walk would print nothing.
+            if (v is ThingFilter tf)
+                return new SortedDictionary<string, object>(StringComparer.Ordinal)
+                {
+                    ["$class"] = "Verse.ThingFilter",
+                    ["allowed"] = tf.AllowedThingDefs.Select(d => d.defName).OrderBy(n => n, StringComparer.Ordinal).ToList(),
+                };
 
             if (v is IEnumerable en)
             {
