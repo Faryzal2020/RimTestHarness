@@ -21,10 +21,13 @@ namespace RimTestHarness.Telemetry
     ///   Projectile.Impact(Thing hitThing, bool blockedByShield)  subclasses call base.Impact (Bullet.Impact first thing)
     ///   ThingWithComps.Destroy(DestroyMode) prefix, filtered to Projectile (Projectile does not override Destroy)
     ///   Building_TurretGun.Tick() / BeginBurst() / BurstComplete()
+    ///   the backend CompAmmoUser.LoadAmmo(Thing, bool) (AMC Standalone kernel), late: see TryInstallReloadHook
     /// Read: Projectile.ExactPosition (y = def.Altitude, the draw altitude), origin, destination, ticksToImpact,
     ///   StartingTicksToImpact, Launcher, intendedTarget, def.projectile.speed; Building_TurretGun.burstWarmupTicksLeft,
     ///   burstCooldownTicksLeft, top. Per turret type: isReloading if the type has it. Per turret: the magazine through
     ///   TurretCommands.MagCount when the turret is a backend turret (-1 otherwise, or when that turret has no ammo comp).
+    /// Reload events: same fields as the CE probe's (ProbeHooks.Post_LoadAmmo); CurMagCount and CurrentAmmo read on the
+    ///   backend CompAmmoUser type; the turret holding a gun is a Building_TurretGun on the current map whose gun is it.
     /// Values without a vanilla counterpart: shot angle 0; shot rotation = flat heading origin->destination in degrees
     ///   (Vector3.AngleFlat: 0 = +z, clockwise); flight ticks = ceil(StartingTicksToImpact) - ticksToImpact.
     /// </summary>
@@ -38,6 +41,13 @@ namespace RimTestHarness.Telemetry
         static Func<object, float> gStartingTicksToImpact;
         static AccessTools.FieldRef<Building_TurretGun, int> fWarmup, fCooldown;
         static AccessTools.FieldRef<Building_TurretGun, TurretTop> fTop;
+        static Func<object, int> gCompMag;
+        static Func<object, Def> gCompCurrentAmmo;
+        static bool reloadHookDone;
+        static string reloadHookLog = "";
+
+        /// <summary>The install log plus the reload hook's state (waiting, patched or failed).</summary>
+        public static string FullLog => InstallLog + reloadHookLog;
 
         sealed class TurretType
         {
@@ -99,6 +109,16 @@ namespace RimTestHarness.Telemetry
                 return InfoFor(t).IsBackend == true ? TurretCommands.MagCount(t) : -1;
             }
             public override TurretTop Top(object turret) => fTop((Building_TurretGun)turret);
+            public override int CompMag(object ammoComp) => gCompMag != null ? gCompMag(ammoComp) : -1;
+            public override Def CompCurrentAmmo(object ammoComp) => gCompCurrentAmmo?.Invoke(ammoComp);
+            public override Thing TurretHoldingGun(Thing gun)
+            {
+                var map = Find.CurrentMap;
+                if (map != null)
+                    foreach (var b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial))
+                        if (b is Building_TurretGun bg && bg.gun == gun) return b;
+                return null;
+            }
         }
 
         public static void TryInstall(Harmony harmony)
@@ -132,6 +152,38 @@ namespace RimTestHarness.Telemetry
                 ProbeHooks.Reader = null;
                 InstallLog = "vanilla probe install failed: " + ex;
                 Log.Error("[RimTestHarness] " + InstallLog);
+            }
+        }
+
+        /// <summary>
+        /// Patches the backend CompAmmoUser.LoadAmmo(Thing, bool) with ProbeHooks.Post_LoadAmmo once it exists. AMC's kernel
+        /// is loaded by AMC's loader mod class at an unordered point, so this is not done from TryInstall: HarnessMod calls it
+        /// when loading has finished and telemetry_start calls it again, until it is patched. While the type or the method is
+        /// missing it only records that it is waiting (one line in the log). Idempotent once patched; never throws. Main thread.
+        /// </summary>
+        public static void TryInstallReloadHook(Harmony harmony)
+        {
+            if (!Available || reloadHookDone || harmony == null) return;
+            try
+            {
+                var tAmmoUser = TurretCommands.BackendType("CompAmmoUser");
+                var load = tAmmoUser != null ? AccessTools.Method(tAmmoUser, "LoadAmmo", new[] { typeof(Thing), typeof(bool) }) : null;
+                if (load == null)
+                {
+                    reloadHookLog = "; reload hook waiting: " + (tAmmoUser == null ? "no backend CompAmmoUser type loaded" : tAmmoUser.FullName + " has no LoadAmmo(Thing, bool)");
+                    return;
+                }
+                reloadHookDone = true;
+                gCompMag = Reflect.GetterOrNull<int>(tAmmoUser, "CurMagCount");
+                gCompCurrentAmmo = Reflect.GetterOrNull<Def>(tAmmoUser, "CurrentAmmo");
+                harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(ProbeHooks.Post_LoadAmmo)));
+                reloadHookLog = "; " + tAmmoUser.FullName + ".LoadAmmo patched (reload events)";
+            }
+            catch (Exception ex)
+            {
+                reloadHookDone = true;
+                reloadHookLog = "; reload hook install failed: " + ex.Message;
+                Log.Warning("[RimTestHarness] vanilla probe reload hook not installed: " + ex.Message);
             }
         }
     }

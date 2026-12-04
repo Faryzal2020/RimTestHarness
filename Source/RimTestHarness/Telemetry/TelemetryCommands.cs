@@ -25,6 +25,7 @@ namespace RimTestHarness.Telemetry
                 var meta = "note=" + (a.Str("note") ?? "") + "|version=" + VersionControl.CurrentVersionStringWithRev + "|mods=" + string.Join(",", LoadedModManager.RunningModsListForReading.Select(m => m.PackageId)) + "|ceProbe=" + CeProbe.Available + "|probe=" + ProbeHooks.ProbeName;
                 var store = new TelemetryStore(runId, TelemetryDir, tick, meta);
                 ProbeHooks.TryInstallAmcHook(HarnessMod.Harmony);
+                VanillaProbe.TryInstallReloadHook(HarnessMod.Harmony);
                 ProbeHooks.ResetPerRunState();
                 TelemetryStore.Instance = store;
                 TelemetryStore.Active = true;

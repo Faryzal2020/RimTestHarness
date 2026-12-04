@@ -19,6 +19,10 @@ namespace RimTestHarness
     ///   CompAmmoUser.CurMagCount, CurrentAmmo, MagSize, HasMagazine, SelectedAmmo (CompAmmoUser.cs:151,249,85,247,403)
     ///   CompFireModes.CurrentFireMode / CurrentAimMode setters (CompFireModes.cs:79,91); enum FireMode { AutoFire, BurstFire, SingleFire }
     ///   Building_TurretGunCE.OrderAttack(LocalTargetInfo) overrides Building_Turret.OrderAttack (Building_TurretGunCE.cs:335)
+    ///   CompAmmoUser.CurMagCount setter ignores negative values; SelectedAmmo setter (CompAmmoUser.cs:151,403)
+    ///   Building_AutoloaderCE fields CompAmmoUser (set in SpawnSetup), shouldReplaceAmmo, ticksToComplete, isReloading,
+    ///     TargetTurret (Building_AutoloaderCE.cs:17-29); CompVariableAmmoUser.SelectedAmmoSet field, UsableAmmoSets,
+    ///     CurAmmoSet => SelectedAmmoSet (CompVariableAmmoUser.cs:17,23,35)
     /// AMC: AbsolutelyMoreCannons.CompTurretModeSwap.TrySwapMode() (private) destroys the parent and spawns Props.alternateDef.
     /// </summary>
     public static class TurretCommands
@@ -66,6 +70,63 @@ namespace RimTestHarness
         /// <summary>The turret's ammo comp (CE or AMC Standalone), or null when it has none.</summary>
         public static object CompAmmo(Thing t) => TurretCE != null && TurretCE.IsInstanceOfType(t) && TryGet(t, "CompAmmo", out var c) ? c : null;
 
+        /// <summary>
+        /// Whether the type is, or derives from, the backend type of that simple name, by full name. Needs no type lookup,
+        /// so it is cheap for every thing of a query even when no backend is loaded.
+        /// </summary>
+        static bool IsBackend(Type type, string simpleName)
+        {
+            for (var t = type; t != null; t = t.BaseType)
+                if (t.Name == simpleName && (t.Namespace == "CombatExtended" || t.Namespace == "AbsolutelyMoreCannons.Standalone")) return true;
+            return false;
+        }
+
+        static bool IsAutoloader(Thing t) => t != null && IsBackend(t.GetType(), "Building_AutoloaderCE");
+
+        /// <summary>
+        /// The ammo comp of any thing that has one: a backend turret's (its gun's), an autoloader's own (its CompAmmoUser
+        /// member when set), else the thing's own comp deriving from the backend CompAmmoUser. Null when there is none.
+        /// </summary>
+        public static object AmmoComp(Thing t)
+        {
+            if (t is Building_Turret) { var c = CompAmmo(t); if (c != null) return c; }
+            if (IsAutoloader(t) && TryGet(t, "CompAmmoUser", out var own) && own != null) return own;
+            if (t is ThingWithComps twc && twc.AllComps != null)
+                foreach (var comp in twc.AllComps)
+                    if (IsBackend(comp.GetType(), "CompAmmoUser")) return comp;
+            return null;
+        }
+
+        static Dictionary<string, object> AmmoBlock(object ammo)
+        {
+            var block = new Dictionary<string, object>();
+            Put(block, "magCount", ammo, "CurMagCount");
+            Put(block, "magSize", ammo, "MagSize");
+            Put(block, "hasMagazine", ammo, "HasMagazine");
+            Put(block, "currentAmmo", ammo, "CurrentAmmo", v => (v as Def)?.defName);
+            Put(block, "selectedAmmo", ammo, "SelectedAmmo", v => (v as Def)?.defName);
+            Put(block, "useAmmo", ammo, "UseAmmo");
+            Put(block, "ammoSet", ammo, "CurAmmoSet", v => (v as Def)?.defName);
+            return block;
+        }
+
+        /// <summary>
+        /// For a thing that is not a turret: its ammo block (when it has an ammo comp) and, for an autoloader, an
+        /// autoloader block with each member the backend has.
+        /// </summary>
+        public static void AddAmmoHolderInfo(Thing t, Dictionary<string, object> into)
+        {
+            var ammo = AmmoComp(t);
+            if (ammo != null) into["ammo"] = AmmoBlock(ammo);
+            if (!IsAutoloader(t)) return;
+            var block = new Dictionary<string, object>();
+            Put(block, "isReloading", t, "isReloading");
+            Put(block, "targetTurretId", t, "TargetTurret", v => (v as Thing)?.thingIDNumber ?? -1);
+            Put(block, "shouldReplaceAmmo", t, "shouldReplaceAmmo");
+            Put(block, "ticksToComplete", t, "ticksToComplete");
+            into["autoloader"] = block;
+        }
+
         /// <summary>Rounds in the turret's magazine, -1 when it has no ammo comp (or the comp no CurMagCount).</summary>
         public static int MagCount(Thing t) => TryGet(CompAmmo(t), "CurMagCount", out var v) && v is int n ? n : -1;
         static object CompFireModes(Thing t) => TurretCE != null && TurretCE.IsInstanceOfType(t) && TryGet(t, "CompFireModes", out var c) ? c : null;
@@ -74,18 +135,7 @@ namespace RimTestHarness
         {
             if (TurretCE == null || !TurretCE.IsInstanceOfType(t)) return;
             var ammo = CompAmmo(t);
-            if (ammo != null)
-            {
-                var block = new Dictionary<string, object>();
-                Put(block, "magCount", ammo, "CurMagCount");
-                Put(block, "magSize", ammo, "MagSize");
-                Put(block, "hasMagazine", ammo, "HasMagazine");
-                Put(block, "currentAmmo", ammo, "CurrentAmmo", v => (v as Def)?.defName);
-                Put(block, "selectedAmmo", ammo, "SelectedAmmo", v => (v as Def)?.defName);
-                Put(block, "useAmmo", ammo, "UseAmmo");
-                Put(block, "ammoSet", ammo, "CurAmmoSet", v => (v as Def)?.defName);
-                into["ammo"] = block;
-            }
+            if (ammo != null) into["ammo"] = AmmoBlock(ammo);
             var fm = CompFireModes(t);
             if (fm != null)
             {
@@ -113,6 +163,60 @@ namespace RimTestHarness
             return t;
         }
 
+        /// <summary>The thing of args.id and its ammo comp (a backend turret's or an autoloader's, see AmmoComp).</summary>
+        static Thing ReqAmmoHolder(Args a, out object comp)
+        {
+            var t = Commands.ReqThing(a);
+            comp = AmmoComp(t) ?? throw new CommandException(string.Format(NoAmmoComp, t.def.defName));
+            return t;
+        }
+
+        /// <summary>A backend turret's AddCeInfo; for another ammo holder its id, def, ammo block and autoloader block.</summary>
+        static Dictionary<string, object> AmmoResponse(Thing t)
+        {
+            var d = new Dictionary<string, object>();
+            if (t is Building_Turret bt && CompAmmo(t) != null) { AddCeInfo(bt, d); return d; }
+            d["id"] = t.thingIDNumber;
+            d["def"] = t.def.defName;
+            AddAmmoHolderInfo(t, d);
+            return d;
+        }
+
+        /// <summary>Throws naming the member unless the object's type has it as a field or a property with a setter.</summary>
+        static void ReqSettable(object o, string name)
+        {
+            var m = Reflect.Member(o.GetType(), name);
+            if (m == null || (m is System.Reflection.PropertyInfo p && !p.CanWrite))
+                throw new CommandException($"{o.GetType().FullName} has no settable member {name}");
+        }
+
+        static void ReqMethod(object o, string name)
+        {
+            if (HarmonyLib.AccessTools.Method(o.GetType(), name) == null) throw new CommandException($"{o.GetType().FullName} has no method {name}");
+        }
+
+        /// <summary>
+        /// The backend AmmoDef of that name; when the comp has a current ammo set, it must be in it (the error lists the
+        /// set's ammo). requireSet: also refuse when the comp has no current ammo set.
+        /// </summary>
+        static Def ReqAmmoInSet(object comp, string defName, bool requireSet)
+        {
+            var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName) ?? throw new CommandException("no ThingDef " + defName);
+            if (AmmoDefType == null || !AmmoDefType.IsInstanceOfType(def)) throw new CommandException(def.defName + " is not an AmmoDef of the loaded backend");
+            TryGet(comp, "CurAmmoSet", out var set);
+            if (set == null)
+            {
+                if (requireSet) throw new CommandException($"{comp.GetType().FullName} has no current ammo set (CurAmmoSet)");
+                return def;
+            }
+            var links = TryGet(set, "ammoTypes", out var lk) ? lk as System.Collections.IEnumerable : null;
+            var allowed = links?.Cast<object>().Select(l => (TryGet(l, "ammo", out var am) ? am as Def : null)?.defName).ToList();
+            if (allowed == null && requireSet) throw new CommandException($"ammo set {((Def)set).defName} has no ammoTypes list");
+            if (allowed != null && !allowed.Contains(def.defName))
+                throw new CommandException($"{def.defName} is not in ammo set {((Def)set).defName}. Allowed: {string.Join(", ", allowed)}");
+            return def;
+        }
+
         static object ParseEnum(string typeName, string value, string argName)
         {
             var enumType = BackendType(typeName) ?? throw new CommandException(typeName + " not found (no CE or AMC Standalone backend loaded)");
@@ -122,29 +226,55 @@ namespace RimTestHarness
 
         public static void RegisterAll()
         {
-            Commands.Register("turret_ammo", "Fill a CE or AMC Standalone turret magazine (CompAmmoUser.ResetAmmoCount). args: id, ammoDef (optional; must belong to the turret's ammo set)", a =>
+            Commands.Register("turret_ammo", "Fill the magazine of a CE or AMC Standalone turret or autoloader (CompAmmoUser.ResetAmmoCount), or set it to count rounds. args: id, ammoDef (optional; must belong to the comp's ammo set), count (optional; CurMagCount after the fill, clamped to 0..MagSize)", a =>
             {
-                var t = ReqTurretCE(a);
-                var comp = CompAmmo(t) ?? throw new CommandException(string.Format(NoAmmoComp, t.def.defName));
-                object ammoDef = null;
-                if (a.Has("ammoDef"))
-                {
-                    var def = DefDatabase<ThingDef>.GetNamedSilentFail(a.Str("ammoDef")) ?? throw new CommandException("no ThingDef " + a.Str("ammoDef"));
-                    if (AmmoDefType == null || !AmmoDefType.IsInstanceOfType(def)) throw new CommandException(def.defName + " is not an AmmoDef of the loaded backend");
-                    TryGet(comp, "CurAmmoSet", out var set);
-                    if (set != null)
-                    {
-                        var links = TryGet(set, "ammoTypes", out var lk) ? lk as System.Collections.IEnumerable : null;
-                        var allowed = links?.Cast<object>().Select(l => (TryGet(l, "ammo", out var am) ? am as Def : null)?.defName).ToList();
-                        if (allowed != null && !allowed.Contains(def.defName))
-                            throw new CommandException($"{def.defName} is not in ammo set {((Def)set).defName}. Allowed: {string.Join(", ", allowed)}");
-                    }
-                    ammoDef = def;
-                }
+                var t = ReqAmmoHolder(a, out var comp);
+                object ammoDef = a.Has("ammoDef") ? ReqAmmoInSet(comp, a.Str("ammoDef"), requireSet: false) : null;
+                int? count = a.IntOrNull("count");
+                ReqMethod(comp, "ResetAmmoCount");
+                if (count != null) { ReqSettable(comp, "CurMagCount"); if (!Has(comp, "MagSize")) throw new CommandException($"{comp.GetType().FullName} has no member MagSize"); }
                 Reflect.Call(comp, "ResetAmmoCount", ammoDef);
-                var d = new Dictionary<string, object>();
-                AddCeInfo((Building_Turret)t, d);
-                return d;
+                if (count != null)
+                {
+                    int size = Convert.ToInt32(Reflect.Get(comp, "MagSize"));
+                    Reflect.Set(comp, "CurMagCount", Math.Max(0, Math.Min(count.Value, size)));
+                }
+                return AmmoResponse(t);
+            });
+
+            Commands.Register("turret_select_ammo", "Set SelectedAmmo of a CE or AMC Standalone turret or autoloader (no refill, no unload). args: id, ammoDef (must be in the comp's current ammo set)", a =>
+            {
+                var t = ReqAmmoHolder(a, out var comp);
+                var def = ReqAmmoInSet(comp, a.Req("ammoDef"), requireSet: true);
+                ReqSettable(comp, "SelectedAmmo");
+                Reflect.Set(comp, "SelectedAmmo", def);
+                return AmmoResponse(t);
+            });
+
+            Commands.Register("autoloader_set", "Set a CE or AMC Standalone autoloader's replace toggle (shouldReplaceAmmo) and/or its comp's SelectedAmmoSet (the field only: no unload, selected ammo unchanged). args: id, replace (bool), ammoSet (AmmoSetDef; one of UsableAmmoSets when the comp has it)", a =>
+            {
+                var t = Commands.ReqThing(a);
+                if (!IsAutoloader(t)) throw new CommandException($"{t.def.defName} is not an autoloader (not a CE or AMC Standalone Building_AutoloaderCE)");
+                if (!a.Has("replace") && !a.Has("ammoSet")) throw new CommandException("pass replace and/or ammoSet");
+                // Check everything before changing anything.
+                if (a.Has("replace")) ReqSettable(t, "shouldReplaceAmmo");
+                object comp = null; Def set = null;
+                if (a.Has("ammoSet"))
+                {
+                    comp = AmmoComp(t) ?? throw new CommandException(string.Format(NoAmmoComp, t.def.defName));
+                    ReqSettable(comp, "SelectedAmmoSet");
+                    var setType = BackendType("AmmoSetDef") ?? throw new CommandException("AmmoSetDef not found (no CE or AMC Standalone backend loaded)");
+                    var name = a.Str("ammoSet");
+                    set = GenDefDatabase.GetDefSilentFail(setType, name, false) ?? throw new CommandException("no AmmoSetDef " + name);
+                    if (TryGet(comp, "UsableAmmoSets", out var usable) && usable is System.Collections.IEnumerable e)
+                    {
+                        var names = e.Cast<object>().Select(s => (s as Def)?.defName).ToList();
+                        if (!names.Contains(set.defName)) throw new CommandException($"{set.defName} is not a usable ammo set of {t.def.defName}. Usable: {string.Join(", ", names)}");
+                    }
+                }
+                if (a.Has("replace")) Reflect.Set(t, "shouldReplaceAmmo", a.Bool("replace", false));
+                if (set != null) Reflect.Set(comp, "SelectedAmmoSet", set);
+                return AmmoResponse(t);
             });
 
             Commands.Register("man_turret", "Have a pawn man a turret (job ManTurret) and step the game until CompMannable.MannedNow. args: id, pawnId (default: a new Colonist of the turret's faction spawned 3 cells south), timeoutTicks (600)", a =>

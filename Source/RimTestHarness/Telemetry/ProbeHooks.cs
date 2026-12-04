@@ -28,6 +28,12 @@ namespace RimTestHarness.Telemetry
         /// <summary>Rounds in the magazine, -1 when the turret has no ammo comp.</summary>
         public abstract int Mag(object turret);
         public abstract TurretTop Top(object turret);
+        /// <summary>Rounds in an ammo comp's magazine, -1 when unreadable.</summary>
+        public abstract int CompMag(object ammoComp);
+        /// <summary>The ammo comp's CurrentAmmo, or null.</summary>
+        public abstract Def CompCurrentAmmo(object ammoComp);
+        /// <summary>The spawned turret whose gun is this (unspawned) thing, or null.</summary>
+        public abstract Thing TurretHoldingGun(Thing gun);
     }
 
     /// <summary>
@@ -52,7 +58,7 @@ namespace RimTestHarness.Telemetry
         public static string ProbeName => CeProbe.Available ? "ce" : VanillaProbe.Available ? "vanilla" : "none";
 
         /// <summary>Install log of the probe in use, or of both when neither is.</summary>
-        public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.InstallLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
+        public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.FullLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
 
         public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; VanillaProbe.ResetPerRunState(); }
 
@@ -225,6 +231,35 @@ namespace RimTestHarness.Telemetry
         }
 
         static float TopRot(object turret) { var top = Reader.Top(turret); return top != null ? top.CurRotation : 0f; }
+
+        // ------------------------------------------------------------ ammo hook
+
+        /// <summary>
+        /// Postfix on CompAmmoUser.LoadAmmo(Thing, bool) of either backend. The comp lives on a turret's (unspawned) gun or on
+        /// a spawned holder such as an autoloader: id = the turret holding the gun, else the comp's parent; otherId = the
+        /// comp's parent; f1 = magazine after; detail = ammo|gun=parentDef.
+        /// </summary>
+        public static void Post_LoadAmmo(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var comp = (ThingComp)__instance;
+                var gun = comp.parent;
+                Thing holder = gun;
+                int turretId = -1;
+                if (gun != null && !gun.Spawned)
+                {
+                    var turret = r.TurretHoldingGun(gun);
+                    if (turret != null) { holder = turret; turretId = turret.thingIDNumber; }
+                }
+                int mag = r.CompMag(__instance);
+                var ammoDef = r.CompCurrentAmmo(__instance);
+                store.PushEvent(new Evt { tick = Tick, type = EvType.reload, id = turretId >= 0 ? turretId : (gun?.thingIDNumber ?? -1), otherId = gun?.thingIDNumber ?? -1, f1 = mag, x = holder?.Position.x ?? 0, z = holder?.Position.z ?? 0, detail = (ammoDef?.defName ?? "?") + "|gun=" + (gun?.def?.defName ?? "?") });
+            }
+            catch (Exception ex) { Note("reload hook error: " + ex.Message); }
+        }
 
         // ------------------------------------------------------------ AMC mode swap (either probe)
 

@@ -34,7 +34,7 @@ namespace RimTestHarness
                 Telemetry.CeProbe.TryInstall(Harmony);
                 // CE's assembly is loaded before this constructor runs, so CeProbe.Available is final here.
                 if (!Telemetry.CeProbe.Available) Telemetry.VanillaProbe.TryInstall(Harmony);
-                LongEventHandler.ExecuteWhenFinished(() => Telemetry.ProbeHooks.TryInstallAmcHook(Harmony));
+                LongEventHandler.ExecuteWhenFinished(() => { Telemetry.ProbeHooks.TryInstallAmcHook(Harmony); Telemetry.VanillaProbe.TryInstallReloadHook(Harmony); });
                 Telemetry.CeHeadlessShim.TryInstall(Harmony);
                 HeadlessLongEvents.TryInstall(Harmony);
                 Commands.RegisterAll();

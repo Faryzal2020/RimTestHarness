@@ -42,10 +42,6 @@ namespace RimTestHarness.Telemetry
         static Func<object, TurretTop> gTop;
         static Func<object, Thing> gGun;
 
-        static TelemetryStore Store => ProbeHooks.Store;
-        static int Tick => ProbeHooks.Tick;
-        static void Note(string text) => ProbeHooks.Note(text);
-
         sealed class CeReader : ProbeReader
         {
             public override bool IsProjectile(object thing) => tProj.IsInstanceOfType(thing);
@@ -66,6 +62,17 @@ namespace RimTestHarness.Telemetry
                 return ammo != null && gCurMagCount != null ? gCurMagCount(ammo) : -1;
             }
             public override TurretTop Top(object turret) => gTop(turret);
+            public override int CompMag(object ammoComp) => gCurMagCount != null ? gCurMagCount(ammoComp) : -1;
+            public override Def CompCurrentAmmo(object ammoComp) => gCurrentAmmo?.Invoke(ammoComp);
+            public override Thing TurretHoldingGun(Thing gun)
+            {
+                // Cheap heuristic: a Building_TurretGunCE on the current map whose Gun is this thing.
+                var map = Find.CurrentMap;
+                if (map != null && gGun != null)
+                    foreach (var b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial))
+                        if (tTurret.IsInstanceOfType(b) && gGun(b) == gun) return b;
+                return null;
+            }
         }
 
         public static void TryInstall(Harmony harmony)
@@ -110,7 +117,7 @@ namespace RimTestHarness.Telemetry
                 if (tAmmoUser != null)
                 {
                     var load = AccessTools.Method(tAmmoUser, "LoadAmmo", new[] { typeof(Thing), typeof(bool) }) ?? throw new MissingMethodException("CE probe: target method missing for Post_LoadAmmo");
-                    harmony.Patch(load, postfix: new HarmonyMethod(typeof(CeProbe), nameof(Post_LoadAmmo)));
+                    harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(ProbeHooks.Post_LoadAmmo)));
                 }
                 ProbeHooks.Reader = new CeReader();
                 Available = true;
@@ -123,32 +130,6 @@ namespace RimTestHarness.Telemetry
                 InstallLog = "CE probe install failed: " + ex;
                 Log.Error("[RimTestHarness] " + InstallLog);
             }
-        }
-
-        public static void Post_LoadAmmo(object __instance)
-        {
-            if (!TelemetryStore.Active) return;
-            try
-            {
-                var store = Store; if (store == null) return;
-                var comp = (ThingComp)__instance;
-                var gun = comp.parent;
-                // The CompAmmoUser lives on the turret's gun thing; find the turret holding it, if any.
-                Thing holder = gun;
-                int turretId = -1;
-                if (gun != null && !gun.Spawned)
-                {
-                    var map = Find.CurrentMap;
-                    // Cheap heuristic: a Building_TurretGun whose gun == this comp's parent.
-                    if (map != null && gGun != null)
-                        foreach (var b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial))
-                            if (tTurret.IsInstanceOfType(b) && gGun(b) == gun) { holder = b; turretId = b.thingIDNumber; break; }
-                }
-                int mag = gCurMagCount != null ? gCurMagCount(__instance) : -1;
-                var ammoDef = gCurrentAmmo?.Invoke(__instance);
-                store.PushEvent(new Evt { tick = Tick, type = EvType.reload, id = turretId >= 0 ? turretId : (gun?.thingIDNumber ?? -1), otherId = gun?.thingIDNumber ?? -1, f1 = mag, x = holder?.Position.x ?? 0, z = holder?.Position.z ?? 0, detail = (ammoDef?.defName ?? "?") + "|gun=" + (gun?.def?.defName ?? "?") });
-            }
-            catch (Exception ex) { Note("reload hook error: " + ex.Message); }
         }
     }
 }

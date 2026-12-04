@@ -209,6 +209,11 @@ namespace RimTestHarness
                 if (power != null) tur["powerOn"] = power.PowerOn;
                 d["turret"] = tur;
             }
+            else
+            {
+                // Other ammo holders (autoloaders, loose guns): ammo block and autoloader block at the top level.
+                try { TurretCommands.AddAmmoHolderInfo(t, d); } catch (Exception ex) { d["ammoError"] = ex.Message; }
+            }
             if (deep && t is ThingWithComps twc2)
             {
                 d["drawerType"] = t.def?.drawerType.ToString();
