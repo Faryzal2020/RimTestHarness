@@ -309,6 +309,7 @@ namespace RimTestHarness
                     saveDataFolder = GenFilePaths.SaveDataFolderPath,
                     logPath = SafeLogPath(),
                     port = HarnessMod.Port,
+                    backend = TurretCommands.BackendName(),
                     ceProbe = Telemetry.CeProbe.Available,
                     ceProbeLog = Telemetry.CeProbe.InstallLog,
                     headlessLongEvents = new { enabled = HeadlessLongEvents.Enabled, released = HeadlessLongEvents.Released, last = HeadlessLongEvents.LastReleased },

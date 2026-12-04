@@ -140,7 +140,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 
 | Command | Arguments | Notes |
 |---|---|---|
-| `status` | | programState, scene, anyLongEvent, ticksGame, paused, timeSpeed, windowsForcePause, windows (open window types), mapId/mapCount/mapSize, errors/warnings, headless, gameVersion, saveDataFolder, logPath (`Application.consoleLogPath`), ceProbe, ceBoundsShim, headlessLongEvents (enabled, released, last), telemetry, activeMods |
+| `status` | | programState, scene, anyLongEvent, ticksGame, paused, timeSpeed, windowsForcePause, windows (open window types), mapId/mapCount/mapSize, errors/warnings, headless, gameVersion, saveDataFolder, logPath (`Application.consoleLogPath`), backend (`CE`, `Standalone` or `none`: which `Building_TurretGunCE` type resolves at call time), ceProbe, ceBoundsShim, headlessLongEvents (enabled, released, last), telemetry, activeMods |
 | `log` | since, level (message/warning/error), limit, stack, contains | off-thread; own 50k-entry ring fed by `Application.logMessageReceivedThreaded` (the hook Verse.Log itself uses), cursor `next`. Lines logged before the harness loaded are backfilled from `Verse.Log.Messages` plus a snapshot of its private off-main-thread queue (all of mod loading; main-thread lines are still capped at the game's last 1000) and carry `early: true`; they count in `status.errors`/`warnings` |
 | `save_game` | name | `GameDataSaveLoader.SaveGame` to `<savedata>/Saves/<name>.rws`; returns file size, fails if no file was written |
 | `load_save` | name | `GameDataSaveLoader.LoadGame`; file must exist in `<savedata>/Saves` (the error lists the saves there); poll `status` until Playing |
@@ -171,7 +171,8 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 | `power` | id, on | force a `CompPowerTrader` on/off |
 | `screenshot` | path | `ScreenCapture.CaptureScreenshot`; windowed only, refused headless |
 | `quit` | exitCode | responds first, then 400 ms later `SteamManager.ShutdownSteam()` + `Application.Quit(exitCode)`; the host's quit handler passes `UnityRuntime.App.ExitCode` to the process exit |
-| `turret_ammo` | id, ammoDef | CE `CompAmmoUser.ResetAmmoCount(AmmoDef)`; validates ammoDef against `CurAmmoSet.ammoTypes` |
+| `turret_ammo` | id, ammoDef | `CompAmmo.ResetAmmoCount(AmmoDef)` on a CE or AMC Standalone turret (type by simple name, `CombatExtended.` first, then `AbsolutelyMoreCannons.Standalone.`); validates ammoDef against `CurAmmoSet.ammoTypes`. Members a backend lacks are omitted from the response; a turret without an ammo comp gives `<def> has no ammo comp (not a CE or AMC Standalone turret)` |
+| `man_turret` | id, pawnId, timeoutTicks (600) | gives a pawn (default: a new Colonist of the turret's faction, 3 cells south) the `ManTurret` job and steps the game until `CompMannable.MannedNow`; returns `{turretId, pawnId, manned, curJob, canSetForcedTarget, ticksWaited}`. Errors: no `CompMannable`, job not accepted, timeout. A mortar must be loaded (or have a shell to haul) or the job ends at once |
 | `turret_fire_mode` | id, mode, aimMode | CE `CompFireModes.CurrentFireMode/CurrentAimMode` setters; bad names list the valid values |
 | `turret_order_attack` | id, targetId or x/z, clear | `Building_Turret.OrderAttack(LocalTargetInfo)`. Errors instead of silently doing nothing when the turret cannot hold a forced target (`CanSetForcedTarget` false: no `CompMannable`, i.e. every unmanned/auto turret, or not player-controlled) or when the game rejects the target (beyond range, below min range, outside a `CompFireArc`) |
 | `turret_fcs` | id, defName (AMC_FCS_Basic), replace | AMC: adds an FCS item into `CompTurretFCS.GetDirectlyHeldThings()` exactly as `JobDriver_LoadTurretFCS` does |
