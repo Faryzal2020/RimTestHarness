@@ -260,7 +260,7 @@ namespace RimTestHarness
             return d;
         }
 
-        static object FormatReflectVal(object val)
+        internal static object FormatReflectVal(object val)
         {
             if (val == null) return null;
             if (val is bool || val is int || val is long || val is float || val is double || val is string) return val;
@@ -849,6 +849,7 @@ namespace RimTestHarness
             });
 
             ModCommands.Register();
+            DefCommands.RegisterAll();
             TurretCommands.RegisterAll();
             Telemetry.TelemetryCommands.RegisterAll();
         }
