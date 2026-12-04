@@ -98,9 +98,10 @@ namespace RimTestHarness
             return name;
         }
 
-        static Dictionary<string, object> DumpFields(object obj, int depth, HashSet<object> visited)
+        static SortedDictionary<string, object> DumpFields(object obj, int depth, HashSet<object> visited)
         {
-            var result = new Dictionary<string, object>();
+            // Ordinal key order, so dumps of the same content compare equal whatever order the backends declare fields in.
+            var result = new SortedDictionary<string, object>(StringComparer.Ordinal);
             foreach (var f in obj.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance))
             {
                 if (SkippedFields.Contains(f.Name) || f.Name.StartsWith("cached", StringComparison.Ordinal)) continue;
@@ -129,20 +130,39 @@ namespace RimTestHarness
             if (v is Verse.Def d) return d.GetType().Name + ":" + d.defName;
             if (v is Type ty) return NeutralName(ty);
 
-            if (v is IList list)
+            if (v is IEnumerable en)
             {
-                if (list.Count == 0) { omit = true; return null; }
+                var all = en.Cast<object>().ToList();
+                if (all.Count == 0) { omit = true; return null; }
                 if (remaining <= 0) return "<depth limit>";
                 if (!t.IsValueType) { if (!visited.Add(v)) return "<cycle>"; }
                 try
                 {
                     var items = new List<object>();
-                    for (int i = 0; i < list.Count && i < MaxListItems; i++)
+                    foreach (var item in all)
                     {
-                        object item;
-                        try { item = Format(list[i], remaining - 1, visited, out _); }
-                        catch (Exception e) { item = "<error: " + e.Message + ">"; }
-                        items.Add(item);
+                        try
+                        {
+                            if (item != null && item.GetType().IsGenericType && item.GetType().GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                            {
+                                var it = item.GetType();
+                                items.Add(new SortedDictionary<string, object>(StringComparer.Ordinal)
+                                {
+                                    ["key"] = Format(it.GetProperty("Key").GetValue(item), remaining - 1, visited, out _),
+                                    ["value"] = Format(it.GetProperty("Value").GetValue(item), remaining - 1, visited, out _),
+                                });
+                            }
+                            else items.Add(Format(item, remaining - 1, visited, out _));
+                        }
+                        catch (Exception e) { items.Add("<error: " + e.Message + ">"); }
+                    }
+                    // Hash-based collections have no stable order: sort by the item's JSON text.
+                    if (v is IDictionary || (t.GetInterfaces().Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(ISet<>))))
+                        items = items.OrderBy(i => System.Text.Json.JsonSerializer.Serialize(i), StringComparer.Ordinal).ToList();
+                    if (items.Count > MaxListItems)
+                    {
+                        items = items.Take(MaxListItems).ToList();
+                        items.Add("<truncated: " + all.Count + " items total>");
                     }
                     return items;
                 }
@@ -153,7 +173,7 @@ namespace RimTestHarness
             if (!t.IsValueType && !visited.Add(v)) return "<cycle>";
             try
             {
-                var o = new Dictionary<string, object> { ["$class"] = NeutralName(t) };
+                var o = new SortedDictionary<string, object>(StringComparer.Ordinal) { ["$class"] = NeutralName(t) };
                 foreach (var kv in DumpFields(v, remaining - 1, visited)) o[kv.Key] = kv.Value;
                 return o;
             }

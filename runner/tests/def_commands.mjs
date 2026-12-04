@@ -15,6 +15,18 @@ try {
   for (const skipped of ['modContentPack', 'fileName', 'shortHash', 'index', 'debugRandomId', 'generated'])
     assert.ok(!(skipped in d.tree), `${skipped} must be skipped`);
   assert.ok(!Object.keys(d.tree).some(k => k.startsWith('cached')));
+  const ordinal = o => { const k = Object.keys(o); return k.every((x, i) => i === 0 || k[i - 1] < x); };
+  assert.ok(ordinal(d.tree), 'tree keys must be in ordinal order');
+  assert.ok(d.tree.size.$class === 'Verse.IntVec2' && ordinal(d.tree.size));
+  const nested = d.tree.comps.find(c => Object.keys(c).length > 3);
+  assert.ok(nested && Object.keys(nested)[0] === '$class' && ordinal(nested), 'nested $class keys must be in ordinal order');
+  // A dictionary field prints as key/value entries, not an empty object.
+  const wall = await call(port, 'def_dump', { defName: 'Wall' });
+  assert.ok(Array.isArray(wall.tree.stuffUiIcons) && wall.tree.stuffUiIcons.length > 1);
+  assert.ok(wall.tree.stuffUiIcons.every(e => 'key' in e && 'value' in e));
+  const keys = wall.tree.stuffUiIcons.map(e => JSON.stringify(e));
+  assert.deepEqual(keys, [...keys].sort());
+  // No vanilla def has a collection over 300 items, so the "<truncated: N items total>" marker is not covered here.
   const shallow = await call(port, 'def_dump', { defName: 'Turret_MiniTurret', depth: 1 });
   assert.ok(JSON.stringify(shallow.tree).length < JSON.stringify(d.tree).length);
 
