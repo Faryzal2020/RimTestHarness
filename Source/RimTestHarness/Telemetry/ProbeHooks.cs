@@ -54,7 +54,7 @@ namespace RimTestHarness.Telemetry
         /// <summary>Install log of the probe in use, or of both when neither is.</summary>
         public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.InstallLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
 
-        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; }
+        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; VanillaProbe.ResetPerRunState(); }
 
         internal static void Patch(Harmony h, System.Reflection.MethodInfo target, string probe, string prefix = null, string postfix = null)
         {

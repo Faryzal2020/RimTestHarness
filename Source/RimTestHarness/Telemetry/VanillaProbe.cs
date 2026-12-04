@@ -23,8 +23,8 @@ namespace RimTestHarness.Telemetry
     ///   Building_TurretGun.Tick() / BeginBurst() / BurstComplete()
     /// Read: Projectile.ExactPosition (y = def.Altitude, the draw altitude), origin, destination, ticksToImpact,
     ///   StartingTicksToImpact, Launcher, intendedTarget, def.projectile.speed; Building_TurretGun.burstWarmupTicksLeft,
-    ///   burstCooldownTicksLeft, top. Per turret type: isReloading if the type has it, and the magazine through
-    ///   TurretCommands' backend resolver (-1 when the type has no ammo comp).
+    ///   burstCooldownTicksLeft, top. Per turret type: isReloading if the type has it. Per turret: the magazine through
+    ///   TurretCommands.MagCount when the turret is a backend turret (-1 otherwise, or when that turret has no ammo comp).
     /// Values without a vanilla counterpart: shot angle 0; shot rotation = flat heading origin->destination in degrees
     ///   (Vector3.AngleFlat: 0 = +z, clockwise); flight ticks = ceil(StartingTicksToImpact) - ticksToImpact.
     /// </summary>
@@ -41,18 +41,39 @@ namespace RimTestHarness.Telemetry
 
         sealed class TurretType
         {
-            public bool HasAmmo;
+            /// <summary>Derives from the backend turret type (Building_TurretGunCE); null until that type resolves.</summary>
+            public bool? IsBackend;
             public Func<object, bool> Reloading;
         }
         static readonly Dictionary<Type, TurretType> turretTypes = new Dictionary<Type, TurretType>();
+
+        // The backend turret type, kept once found. A miss is remembered only until the next telemetry_start, because a
+        // by-name lookup that misses scans every loaded type, far too slow to repeat every tick.
+        static Type backendTurret;
+        static bool backendMissedThisRun;
+
+        static Type BackendTurret()
+        {
+            if (backendTurret != null || backendMissedThisRun) return backendTurret;
+            backendTurret = TurretCommands.BackendType("Building_TurretGunCE");
+            backendMissedThisRun = backendTurret == null;
+            return backendTurret;
+        }
+
+        public static void ResetPerRunState() => backendMissedThisRun = false;
 
         static TurretType InfoFor(Building_TurretGun t)
         {
             var type = t.GetType();
             if (!turretTypes.TryGetValue(type, out var info))
             {
-                info = new TurretType { HasAmmo = TurretCommands.CompAmmo(t) != null, Reloading = Reflect.GetterOrNull<bool>(type, "isReloading") };
+                info = new TurretType { Reloading = Reflect.GetterOrNull<bool>(type, "isReloading") };
                 turretTypes[type] = info;
+            }
+            if (info.IsBackend == null)
+            {
+                var b = BackendTurret();
+                if (b != null) info.IsBackend = b.IsAssignableFrom(type);
             }
             return info;
         }
@@ -74,7 +95,8 @@ namespace RimTestHarness.Telemetry
             public override int Mag(object turret)
             {
                 var t = (Building_TurretGun)turret;
-                return InfoFor(t).HasAmmo ? TurretCommands.MagCount(t) : -1;
+                // Whether a turret has an ammo comp is per turret (its gun's comp), so ask for every turret.
+                return InfoFor(t).IsBackend == true ? TurretCommands.MagCount(t) : -1;
             }
             public override TurretTop Top(object turret) => fTop((Building_TurretGun)turret);
         }
