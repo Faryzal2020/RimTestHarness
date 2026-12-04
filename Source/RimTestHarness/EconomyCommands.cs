@@ -49,21 +49,24 @@ namespace RimTestHarness
             {
                 var kind = TraderKind(a);
                 var parms = new ThingSetMakerParams { traderDef = kind };
-                List<Thing> made;
-                if (a.Has("seed"))
-                {
-                    Rand.PushState(a.Int("seed", 0));
-                    try { made = ThingSetMakerDefOf.TraderStock.root.Generate(parms); }
-                    finally { Rand.PopState(); }
-                }
-                else made = ThingSetMakerDefOf.TraderStock.root.Generate(parms);
+                var made = new List<Thing>();
+                int stacks = 0, leaked = 0, relatives = 0, restored = 0;
+                var worldBefore = new HashSet<Pawn>(Find.WorldPawns.AllPawnsAliveOrDead);
                 var sums = new SortedDictionary<string, int>(StringComparer.Ordinal);
-                foreach (var th in made)
+                try
                 {
-                    sums[th.def.defName] = sums.TryGetValue(th.def.defName, out var n) ? n + th.stackCount : th.stackCount;
-                    if (!th.Destroyed) th.Destroy();
+                    if (a.Has("seed"))
+                    {
+                        Rand.PushState(a.Int("seed", 0));
+                        try { made = ThingSetMakerDefOf.TraderStock.root.Generate(parms); }
+                        finally { Rand.PopState(); }
+                    }
+                    else made = ThingSetMakerDefOf.TraderStock.root.Generate(parms);
+                    foreach (var th in made)
+                        sums[th.def.defName] = sums.TryGetValue(th.def.defName, out var n) ? n + th.stackCount : th.stackCount;
                 }
-                return new { count = sums.Count, things = sums.Select(kv => new { def = kv.Key, count = kv.Value }).ToList() };
+                finally { stacks = made.Count; leaked = Discard(made, worldBefore); relatives = DiscardNewWorldPawns(worldBefore); restored = RestoreWorldPawns(worldBefore); }
+                return new { count = sums.Count, generatedStacks = stacks, leaked, relativesDiscarded = relatives, worldPawnsRestored = restored, things = sums.Select(kv => new { def = kv.Key, count = kv.Value }).ToList() };
             });
 
             Commands.Register("trader_will_trade", "Whether a trader kind buys/sells a thing def (TraderKindDef.WillTrade). args: traderKind, defName. Returns {willTrade}", a =>
@@ -73,6 +76,55 @@ namespace RimTestHarness
                 var def = DefDatabase<ThingDef>.GetNamedSilentFail(name) ?? throw new CommandException("no ThingDef " + name);
                 return new { willTrade = kind.WillTrade(def) };
             });
+        }
+
+        /// <summary>Destroys generated stock, each item in its own try so one failure does not skip the rest. A pawn is destroyed (Pawn.Destroy tells the
+        /// world-pawn tracker) and, if the tracker still lists it, removed and discarded the way the game discards a departed trader's stock.</summary>
+        /// Returns how many things are neither destroyed nor back in the world pawns afterwards.
+        static int Discard(List<Thing> things, HashSet<Pawn> worldBefore)
+        {
+            int leaked = 0;
+            foreach (var th in things)
+            {
+                try
+                {
+                    // The generator may redress a pawn it took out of the world pawns (forceGenerateNewPawn is false): give it back, as the game
+                    // does for a trader's leftover stock, instead of destroying someone who lived there before.
+                    if (th is Pawn old && worldBefore.Contains(old)) { Find.WorldPawns.PassToWorld(old); continue; }
+                    if (!th.Destroyed) th.Destroy();
+                    if (th is Pawn p && Find.WorldPawns.Contains(p)) Find.WorldPawns.RemoveAndDiscardPawnViaGC(p);
+                }
+                catch (Exception e) { Log.Error("trader_stock: could not discard " + th + ": " + e.Message); }
+                if (!th.Destroyed && !(th is Pawn q && worldBefore.Contains(q) && Find.WorldPawns.Contains(q))) leaked++;
+            }
+            return leaked;
+        }
+
+        /// <summary>Generating a pawn can create relatives (PawnGenerationRequest.CanGeneratePawnRelations) that the game registers as world pawns.
+        /// Those exist only because of this call, so they are removed and discarded too. Returns how many.</summary>
+        static int DiscardNewWorldPawns(HashSet<Pawn> before)
+        {
+            int n = 0;
+            foreach (var p in Find.WorldPawns.AllPawnsAliveOrDead.Where(p => !before.Contains(p)).ToList())
+            {
+                try { Find.WorldPawns.RemoveAndDiscardPawnViaGC(p); n++; }
+                catch (Exception e) { Log.Error("trader_stock: could not discard world pawn " + p + ": " + e.Message); }
+            }
+            return n;
+        }
+
+        /// <summary>The generator can take a pawn out of the world pawns for its own use (seen: an existing human, not part of the returned stock, vanished from
+        /// them on some seeds). Any pawn that was a world pawn before the call and is now neither listed, spawned, destroyed nor discarded is passed back. Returns how many.</summary>
+        static int RestoreWorldPawns(HashSet<Pawn> before)
+        {
+            int n = 0;
+            foreach (var p in before)
+            {
+                if (Find.WorldPawns.Contains(p) || p.Spawned || p.Destroyed || p.Discarded) continue;
+                try { Find.WorldPawns.PassToWorld(p); n++; }
+                catch (Exception e) { Log.Error("trader_stock: could not return world pawn " + p + ": " + e.Message); }
+            }
+            return n;
         }
 
         static TraderKindDef TraderKind(Args a)

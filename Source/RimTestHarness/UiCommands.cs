@@ -20,7 +20,7 @@ namespace RimTestHarness
                 return new
                 {
                     count = list.Count,
-                    gizmos = list.Select((g, i) => Describe(g, i)).ToList(),
+                    gizmos = Guard(t, "describing its gizmos", () => list.Select((g, i) => Describe(g, i)).ToList()),
                 };
             });
 
@@ -84,18 +84,27 @@ namespace RimTestHarness
         static List<Gizmo> GizmosOf(Thing t)
         {
             var sel = Find.Selector ?? throw new CommandException("no Selector active");
-            sel.ClearSelection();
-            sel.Select(t, playSound: false, forceDesignatorDeselect: true);
-            try { return ((ISelectable)t).GetGizmos().ToList(); }
-            catch (Exception e)
+            return Guard(t, "selecting it or listing its gizmos", () =>
             {
-                // Some things (e.g. another faction's mechanoids) throw while building their gizmos.
-                var frame = e.StackTrace?.Split('\n').FirstOrDefault()?.Trim();
-                throw new CommandException($"{t.def.defName} threw while listing its gizmos: {e.GetType().Name}: {e.Message} ({frame})");
+                sel.ClearSelection();
+                sel.Select(t, playSound: false, forceDesignatorDeselect: true);
+                return ((ISelectable)t).GetGizmos().ToList();
+            });
+        }
+
+        /// <summary>Runs game code that may throw for some things (seen on another faction's mechanoid) and reports the exception with its top frames.</summary>
+        static T Guard<T>(Thing t, string what, Func<T> body)
+        {
+            try { return body(); }
+            catch (Exception e) when (!(e is CommandException))
+            {
+                var frames = (e.StackTrace ?? "").Split('\n').Take(3).Select(f => f.Trim());
+                throw new CommandException($"{t.def.defName} threw while {what}: {e.GetType().Name}: {e.Message} ({string.Join(" <- ", frames)})");
             }
         }
 
-        static string LabelOf(Gizmo g) => g is Command c ? (c.LabelCap.ToString() ?? "").StripTags() : "";
+        // A Command may have no label at all (Label is null; LabelCap would then throw), so capitalise only a real one.
+        static string LabelOf(Gizmo g) => g is Command c && !string.IsNullOrEmpty(c.Label) ? c.LabelCap.StripTags() : "";
 
         static object Describe(Gizmo g, int index)
         {
