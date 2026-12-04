@@ -22,13 +22,13 @@ namespace RimTestHarness.Telemetry
                 var runId = a.Str("runId") ?? DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
                 foreach (var ch in Path.GetInvalidFileNameChars()) runId = runId.Replace(ch, '_');
                 int tick = Current.Game?.tickManager?.TicksGame ?? -1;
-                var meta = "note=" + (a.Str("note") ?? "") + "|version=" + VersionControl.CurrentVersionStringWithRev + "|mods=" + string.Join(",", LoadedModManager.RunningModsListForReading.Select(m => m.PackageId)) + "|ceProbe=" + CeProbe.Available;
+                var meta = "note=" + (a.Str("note") ?? "") + "|version=" + VersionControl.CurrentVersionStringWithRev + "|mods=" + string.Join(",", LoadedModManager.RunningModsListForReading.Select(m => m.PackageId)) + "|ceProbe=" + CeProbe.Available + "|probe=" + ProbeHooks.ProbeName;
                 var store = new TelemetryStore(runId, TelemetryDir, tick, meta);
-                CeProbe.TryInstallAmcHook(HarnessMod.Harmony);
-                CeProbe.ResetPerRunState();
+                ProbeHooks.TryInstallAmcHook(HarnessMod.Harmony);
+                ProbeHooks.ResetPerRunState();
                 TelemetryStore.Instance = store;
                 TelemetryStore.Active = true;
-                return new { runId, db = store.DbPath, startTick = tick, ceProbe = CeProbe.Available, probeLog = CeProbe.InstallLog, sqlite = SqliteNative.LoadedPath };
+                return new { runId, db = store.DbPath, startTick = tick, ceProbe = CeProbe.Available, probe = ProbeHooks.ProbeName, probeLog = ProbeHooks.ProbeLog, sqlite = SqliteNative.LoadedPath };
             });
 
             Commands.Register("telemetry_stop", "Stop capturing, flush and close the db.", a =>

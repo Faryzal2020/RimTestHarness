@@ -312,6 +312,8 @@ namespace RimTestHarness
                     backend = TurretCommands.BackendName(),
                     ceProbe = Telemetry.CeProbe.Available,
                     ceProbeLog = Telemetry.CeProbe.InstallLog,
+                    probe = Telemetry.ProbeHooks.ProbeName,
+                    probeLog = Telemetry.ProbeHooks.ProbeLog,
                     headlessLongEvents = new { enabled = HeadlessLongEvents.Enabled, released = HeadlessLongEvents.Released, last = HeadlessLongEvents.LastReleased },
                     ceBoundsShim = new { enabled = Telemetry.CeHeadlessShim.Enabled, shimmedCalls = Telemetry.CeHeadlessShim.ShimmedCalls, log = Telemetry.CeHeadlessShim.Log },
                     telemetry = Telemetry.TelemetryStore.StatusSummary(),

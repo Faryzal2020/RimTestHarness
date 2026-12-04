@@ -9,7 +9,8 @@ namespace RimTestHarness
     /// <summary>
     /// Entry point. Verse instantiates Mod subclasses in LoadedModManager.CreateModClasses(), after every
     /// active mod's assemblies were loaded (ModAssemblyHandler.ReloadAll via Assembly.LoadFrom) and before
-    /// defs are parsed, so Harmony and (if active) CombatExtended are already loaded here.
+    /// defs are parsed, so Harmony and (if active) CombatExtended are already loaded here. Telemetry: the CE probe when CE
+    /// is loaded, else the vanilla probe; never both.
     /// </summary>
     public class HarnessMod : Mod
     {
@@ -31,7 +32,9 @@ namespace RimTestHarness
                 LogCapture.Install();
                 MainThread.Install(Harmony);
                 Telemetry.CeProbe.TryInstall(Harmony);
-                LongEventHandler.ExecuteWhenFinished(() => Telemetry.CeProbe.TryInstallAmcHook(Harmony));
+                // CE's assembly is loaded before this constructor runs, so CeProbe.Available is final here.
+                if (!Telemetry.CeProbe.Available) Telemetry.VanillaProbe.TryInstall(Harmony);
+                LongEventHandler.ExecuteWhenFinished(() => Telemetry.ProbeHooks.TryInstallAmcHook(Harmony));
                 Telemetry.CeHeadlessShim.TryInstall(Harmony);
                 HeadlessLongEvents.TryInstall(Harmony);
                 Commands.RegisterAll();
@@ -47,7 +50,7 @@ namespace RimTestHarness
                 Directory.CreateDirectory(saveData);
                 PortFile = Path.Combine(saveData, "harness.port");
                 File.WriteAllText(PortFile, actualPort.ToString());
-                Log.Message($"[RimTestHarness] listening on http://127.0.0.1:{actualPort}/ (port file {PortFile}); CE probe {(Telemetry.CeProbe.Available ? "installed" : "not available")}; CE bounds shim: {Telemetry.CeHeadlessShim.Log}");
+                Log.Message($"[RimTestHarness] listening on http://127.0.0.1:{actualPort}/ (port file {PortFile}); telemetry probe {Telemetry.ProbeHooks.ProbeName}; CE bounds shim: {Telemetry.CeHeadlessShim.Log}");
             }
             catch (Exception ex)
             {

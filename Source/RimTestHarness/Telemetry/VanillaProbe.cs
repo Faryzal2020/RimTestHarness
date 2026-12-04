@@ -1,0 +1,116 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace RimTestHarness.Telemetry
+{
+    /// <summary>
+    /// Telemetry probe for turrets and projectiles built on the vanilla classes (AMC's Standalone kernel, or plain
+    /// vanilla). Installed by HarnessMod only when CeProbe is not Available, so a CE run never carries these patches.
+    /// The hook bodies are ProbeHooks' (shared with CeProbe); this class supplies the patch targets and a ProbeReader
+    /// over the vanilla fields. No AMC or CE type is referenced.
+    ///
+    /// Patched (decompiled Assembly-CSharp.dll, RimWorld 1.7):
+    ///   Projectile.Launch(Thing, Vector3, LocalTargetInfo, LocalTargetInfo, ProjectileHitFlags, bool, Thing, ThingDef)
+    ///       the virtual overload; the 6-argument Launch calls it with Position.ToVector3Shifted()
+    ///   Projectile.Tick()  runs every tick (Thing.DoTick). Movement is in TickInterval(delta), which runs only every
+    ///       UpdateRateTicks (1 on screen, 15 off screen), so the position sampled here changes in steps off screen.
+    ///   Projectile.Impact(Thing hitThing, bool blockedByShield)  subclasses call base.Impact (Bullet.Impact first thing)
+    ///   ThingWithComps.Destroy(DestroyMode) prefix, filtered to Projectile (Projectile does not override Destroy)
+    ///   Building_TurretGun.Tick() / BeginBurst() / BurstComplete()
+    /// Read: Projectile.ExactPosition (y = def.Altitude, the draw altitude), origin, destination, ticksToImpact,
+    ///   StartingTicksToImpact, Launcher, intendedTarget, def.projectile.speed; Building_TurretGun.burstWarmupTicksLeft,
+    ///   burstCooldownTicksLeft, top. Per turret type: isReloading if the type has it, and the magazine through
+    ///   TurretCommands' backend resolver (-1 when the type has no ammo comp).
+    /// Values without a vanilla counterpart: shot angle 0; shot rotation = flat heading origin->destination in degrees
+    ///   (Vector3.AngleFlat: 0 = +z, clockwise); flight ticks = ceil(StartingTicksToImpact) - ticksToImpact.
+    /// </summary>
+    public static class VanillaProbe
+    {
+        public static bool Available;
+        public static string InstallLog = "";
+
+        static AccessTools.FieldRef<Projectile, Vector3> fOrigin, fDestination;
+        static AccessTools.FieldRef<Projectile, int> fTicksToImpact;
+        static Func<object, float> gStartingTicksToImpact;
+        static AccessTools.FieldRef<Building_TurretGun, int> fWarmup, fCooldown;
+        static AccessTools.FieldRef<Building_TurretGun, TurretTop> fTop;
+
+        sealed class TurretType
+        {
+            public bool HasAmmo;
+            public Func<object, bool> Reloading;
+        }
+        static readonly Dictionary<Type, TurretType> turretTypes = new Dictionary<Type, TurretType>();
+
+        static TurretType InfoFor(Building_TurretGun t)
+        {
+            var type = t.GetType();
+            if (!turretTypes.TryGetValue(type, out var info))
+            {
+                info = new TurretType { HasAmmo = TurretCommands.CompAmmo(t) != null, Reloading = Reflect.GetterOrNull<bool>(type, "isReloading") };
+                turretTypes[type] = info;
+            }
+            return info;
+        }
+
+        sealed class VanillaReader : ProbeReader
+        {
+            public override bool IsProjectile(object thing) => thing is Projectile;
+            public override Vector3 Position(object proj) => ((Projectile)proj).ExactPosition;
+            public override float Speed(object proj) => ((Thing)proj).def.projectile?.speed ?? 0f;
+            public override float ShotAngle(object proj) => 0f;
+            public override float ShotRotation(object proj) { var p = (Projectile)proj; return (fDestination(p) - fOrigin(p)).AngleFlat(); }
+            public override int FlightTicks(object proj) => Mathf.Max(1, Mathf.CeilToInt(gStartingTicksToImpact(proj))) - fTicksToImpact((Projectile)proj);
+            public override int TicksToImpact(object proj) => fTicksToImpact((Projectile)proj);
+            public override Thing Launcher(object proj) => ((Projectile)proj).Launcher;
+            public override LocalTargetInfo IntendedTarget(object proj) => ((Projectile)proj).intendedTarget;
+            public override int Warmup(object turret) => fWarmup((Building_TurretGun)turret);
+            public override int Cooldown(object turret) => fCooldown((Building_TurretGun)turret);
+            public override bool Reloading(object turret) { var r = InfoFor((Building_TurretGun)turret).Reloading; return r != null && r(turret); }
+            public override int Mag(object turret)
+            {
+                var t = (Building_TurretGun)turret;
+                return InfoFor(t).HasAmmo ? TurretCommands.MagCount(t) : -1;
+            }
+            public override TurretTop Top(object turret) => fTop((Building_TurretGun)turret);
+        }
+
+        public static void TryInstall(Harmony harmony)
+        {
+            try
+            {
+                fOrigin = AccessTools.FieldRefAccess<Projectile, Vector3>("origin");
+                fDestination = AccessTools.FieldRefAccess<Projectile, Vector3>("destination");
+                fTicksToImpact = AccessTools.FieldRefAccess<Projectile, int>("ticksToImpact");
+                gStartingTicksToImpact = Reflect.Getter<float>(typeof(Projectile), "StartingTicksToImpact");
+                fWarmup = AccessTools.FieldRefAccess<Building_TurretGun, int>("burstWarmupTicksLeft");
+                fCooldown = AccessTools.FieldRefAccess<Building_TurretGun, int>("burstCooldownTicksLeft");
+                fTop = AccessTools.FieldRefAccess<Building_TurretGun, TurretTop>("top");
+
+                var tProj = typeof(Projectile);
+                var tTurret = typeof(Building_TurretGun);
+                ProbeHooks.Patch(harmony, AccessTools.Method(tProj, "Launch", new[] { typeof(Thing), typeof(Vector3), typeof(LocalTargetInfo), typeof(LocalTargetInfo), typeof(ProjectileHitFlags), typeof(bool), typeof(Thing), typeof(ThingDef) }), "vanilla", postfix: nameof(ProbeHooks.Post_Launch));
+                ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tProj, "Tick", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_ProjTick));
+                ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tProj, "Impact", new[] { typeof(Thing), typeof(bool) }), "vanilla", postfix: nameof(ProbeHooks.Post_Impact));
+                ProbeHooks.Patch(harmony, AccessTools.Method(typeof(ThingWithComps), "Destroy", new[] { typeof(DestroyMode) }), "vanilla", prefix: nameof(ProbeHooks.Pre_Destroy));
+                ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "Tick", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_TurretTick));
+                ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "BeginBurst", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_BeginBurst));
+                ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "BurstComplete", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_BurstComplete));
+                ProbeHooks.Reader = new VanillaReader();
+                Available = true;
+                InstallLog += "vanilla probe installed";
+            }
+            catch (Exception ex)
+            {
+                Available = false;
+                ProbeHooks.Reader = null;
+                InstallLog = "vanilla probe install failed: " + ex;
+                Log.Error("[RimTestHarness] " + InstallLog);
+            }
+        }
+    }
+}

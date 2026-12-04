@@ -23,9 +23,21 @@ namespace RimTestHarness
     /// </summary>
     public static class TurretCommands
     {
-        /// <summary>A backend type by simple name: Combat Extended's if present, else AMC Standalone's, else null.</summary>
+        static readonly Dictionary<string, Type> foundBackendTypes = new Dictionary<string, Type>();
+
+        /// <summary>
+        /// A backend type by simple name: Combat Extended's if present, else AMC Standalone's, else null. A type once found
+        /// is remembered (a name lookup that misses scans every loaded type); a miss is not, since the payload loads at an
+        /// unordered point.
+        /// </summary>
         public static Type BackendType(string simpleName)
-            => Reflect.T("CombatExtended." + simpleName) ?? Reflect.T("AbsolutelyMoreCannons.Standalone." + simpleName);
+        {
+            lock (foundBackendTypes)
+                if (foundBackendTypes.TryGetValue(simpleName, out var known)) return known;
+            var t = Reflect.T("CombatExtended." + simpleName) ?? Reflect.T("AbsolutelyMoreCannons.Standalone." + simpleName);
+            if (t != null) lock (foundBackendTypes) foundBackendTypes[simpleName] = t;
+            return t;
+        }
 
         /// <summary>Which turret type resolves right now: "CE", "Standalone" or "none". Not cached; the payload loads at an unordered point.</summary>
         public static string BackendName()
@@ -51,7 +63,11 @@ namespace RimTestHarness
             if (TryGet(from, member, out var v)) into[key] = map != null ? map(v) : v;
         }
 
-        static object CompAmmo(Thing t) => TurretCE != null && TurretCE.IsInstanceOfType(t) && TryGet(t, "CompAmmo", out var c) ? c : null;
+        /// <summary>The turret's ammo comp (CE or AMC Standalone), or null when it has none.</summary>
+        public static object CompAmmo(Thing t) => TurretCE != null && TurretCE.IsInstanceOfType(t) && TryGet(t, "CompAmmo", out var c) ? c : null;
+
+        /// <summary>Rounds in the turret's magazine, -1 when it has no ammo comp (or the comp no CurMagCount).</summary>
+        public static int MagCount(Thing t) => TryGet(CompAmmo(t), "CurMagCount", out var v) && v is int n ? n : -1;
         static object CompFireModes(Thing t) => TurretCE != null && TurretCE.IsInstanceOfType(t) && TryGet(t, "CompFireModes", out var c) ? c : null;
 
         public static void AddCeInfo(Building_Turret t, Dictionary<string, object> into)

@@ -44,7 +44,7 @@ RimTestHarness/
                                   SQLitePCLRaw.provider.dynamic_cdecl 2.1.13 (copied from RimSearcher_DataMod)
   Native/                         libe_sqlite3.arm64.dylib, libe_sqlite3.dylib (x64), libe_sqlite3.so, e_sqlite3.dll (from RimSearcher_DataMod)
   Source/RimTestHarness/          C# project (net10.0)
-    HarnessMod.cs                 Verse.Mod entry: Harmony, log capture, main-thread pump, CE probe, HTTP server, harness.port
+    HarnessMod.cs                 Verse.Mod entry: Harmony, log capture, main-thread pump, telemetry probe, HTTP server, harness.port
     MainThread.cs                 ConcurrentQueue drained by a Harmony postfix on Verse.Root.Update; multi-frame jobs
     HeadlessLongEvents.cs         headless-only prefix that lets synchronous long events (autosave) run (see "Headless long events")
     HarnessServer.cs              HttpListener on 127.0.0.1:<port>
@@ -55,7 +55,9 @@ RimTestHarness/
     Telemetry/Ring.cs             SPSC struct ring buffers + sample/event structs
     Telemetry/TelemetryStore.cs   SQLite writer thread, schema, read connection
     Telemetry/SqliteNative.cs     loads Native/libe_sqlite3 and registers SQLitePCLRaw's dynamic_cdecl provider
-    Telemetry/CeProbe.cs          Harmony hooks on CE projectile/turret methods (resolved by name)
+    Telemetry/ProbeHooks.cs       hook bodies shared by both probes (events, samples, turret edge-trigger, AMC mode swap)
+    Telemetry/CeProbe.cs          patches on CE projectile/turret methods (resolved by name) + CE field readers
+    Telemetry/VanillaProbe.cs     patches on vanilla Projectile/Building_TurretGun + their field readers (when CE is absent)
     Telemetry/CeHeadlessShim.cs   headless-only finalizer on CE BoundsInjector.BoundMap (see "Headless CE")
     Telemetry/TelemetryCommands.cs telemetry_start/stop, track_summary, turret_timeline, samples, events, telemetry_sql
   docs/                           AI_MOD_TESTING_ANALYSIS.md (design analysis this mod implements)
@@ -140,7 +142,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 
 | Command | Arguments | Notes |
 |---|---|---|
-| `status` | | programState, scene, anyLongEvent, ticksGame, paused, timeSpeed, windowsForcePause, windows (open window types), mapId/mapCount/mapSize, errors/warnings, headless, gameVersion, saveDataFolder, logPath (`Application.consoleLogPath`), backend (`CE`, `Standalone` or `none`: which `Building_TurretGunCE` type resolves at call time), ceProbe, ceBoundsShim, headlessLongEvents (enabled, released, last), telemetry, activeMods |
+| `status` | | programState, scene, anyLongEvent, ticksGame, paused, timeSpeed, windowsForcePause, windows (open window types), mapId/mapCount/mapSize, errors/warnings, headless, gameVersion, saveDataFolder, logPath (`Application.consoleLogPath`), backend (`CE`, `Standalone` or `none`: which `Building_TurretGunCE` type resolves at call time), probe (`ce`, `vanilla` or `none`: which telemetry probe is installed), probeLog (its install log), ceProbe (the CE probe is installed), ceProbeLog, ceBoundsShim, headlessLongEvents (enabled, released, last), telemetry, activeMods |
 | `log` | since, level (message/warning/error), limit, stack, contains | off-thread; own 50k-entry ring fed by `Application.logMessageReceivedThreaded` (the hook Verse.Log itself uses), cursor `next`. Lines logged before the harness loaded are backfilled from `Verse.Log.Messages` plus a snapshot of its private off-main-thread queue (all of mod loading; main-thread lines are still capped at the game's last 1000) and carry `early: true`; they count in `status.errors`/`warnings` |
 | `save_game` | name | `GameDataSaveLoader.SaveGame` to `<savedata>/Saves/<name>.rws`; returns file size, fails if no file was written |
 | `load_save` | name | `GameDataSaveLoader.LoadGame`; file must exist in `<savedata>/Saves` (the error lists the saves there); poll `status` until Playing |
@@ -177,7 +179,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 | `turret_order_attack` | id, targetId or x/z, clear | `Building_Turret.OrderAttack(LocalTargetInfo)`. Errors instead of silently doing nothing when the turret cannot hold a forced target (`CanSetForcedTarget` false: no `CompMannable`, i.e. every unmanned/auto turret, or not player-controlled) or when the game rejects the target (beyond range, below min range, outside a `CompFireArc`) |
 | `turret_fcs` | id, defName (AMC_FCS_Basic), replace | AMC: adds an FCS item into `CompTurretFCS.GetDirectlyHeldThings()` exactly as `JobDriver_LoadTurretFCS` does |
 | `turret_mode_swap` | id | AMC `CompTurretModeSwap.TrySwapMode()` via reflection; returns the replacement turret at the cell |
-| `telemetry_start` | runId, note | opens `<savedata>/telemetry/<runId>.db` |
+| `telemetry_start` | runId, note | opens `<savedata>/telemetry/<runId>.db`; `runs.meta` ends `\|ceProbe=<bool>\|probe=<value>` (`ce`, `vanilla` or `none`) and the result carries `probe`, `probeLog` |
 | `telemetry_stop` | | flushes, writes `runs.stopped_tick`, checkpoints WAL, closes |
 | `telemetry_status` | | counters, pending, dropped |
 | `track_summary` | projId | launch/impact/destroy cells and positions, hit thing, max height, flight ticks, speed start/end/decay, miss distance from `intendedTarget` cell centre |
@@ -188,7 +190,7 @@ Report: `{ startedAt, controls: { <name>: { errors: string[] } }, cases: [{ name
 
 ## Telemetry design (§7)
 
-Two channels. **Events** (sparse): `launch`, `impact`, `destroy`, `burst_begin`, `burst_complete`, `target_change`, `reload`, `mode_swap`, `note`. **Samples** (dense): one `ProjSample` struct per CE projectile per tick (tick, id, x, y, z, height, speed, shotAngle, shotRotation, flightTicks, ticksToImpact) and one `TurretSample` per CE turret, edge-triggered only (rotation delta > 0.01°, target change, warmup/cooldown 0-crossings, magazine change, reloading flag).
+Two channels. **Events** (sparse): `launch`, `impact`, `destroy`, `burst_begin`, `burst_complete`, `target_change`, `reload`, `mode_swap`, `note`. **Samples** (dense): one `ProjSample` struct per projectile per tick (tick, id, x, y, z, height, speed, shotAngle, shotRotation, flightTicks, ticksToImpact) and one `TurretSample` per turret, edge-triggered only (rotation delta > 0.01°, target change, warmup/cooldown 0-crossings, magazine change, reloading flag).
 
 Capture is allocation-free on the hot path: Harmony postfixes read fields through cached `AccessTools.FieldRef` and compiled expression-tree getters, build a struct and `TryPush` it into a preallocated single-producer/single-consumer ring (`1<<17` projectile samples, `1<<15` turret samples, `1<<14` events; overflow increments `Dropped`, never blocks). A background thread drains the rings every 200 ms (or on `Flush`) into SQLite inside one transaction with prepared statements. WAL mode lets the in-game read connection and the runner's `node:sqlite` read the file while the writer appends. Nothing per-tick goes through `Verse.Log`.
 
@@ -203,7 +205,11 @@ turret_samples(run_id, tick, id, rotation, target_id, target_x, target_z, warmup
 
 Event payloads: `launch` id=projectile, other_id=launcher, xyz=origin, f1=shotAngle, f2=shotRotation, tx/tz=intended target cell, detail=`def|speed=|launcher=|target=`; `impact` other_id=hit thing (-1 ground), f1=speed, f2=flightTicks, detail=`def|pawn|up/downed/dead` or `ground`; `destroy` f1=flightTicks; `burst_begin` id=turret, other_id=target, f1=burstShotCount, f2=top rotation, tx/tz target cell; `burst_complete` f1=cooldown ticks set, f2=mag; `target_change` other_id=new target (0=cell, -1=none); `reload` id=turret (or gun), f1=mag after; `mode_swap` id=old turret, other_id=new turret.
 
-Hooks (all resolved by name, missing CE = probe disabled, harness still loads): `ProjectileCE.Launch(Thing, Vector2, Thing)` (the terminal overload the 8-argument `Launch` calls), `ProjectileCE.Tick()`, `ProjectileCE.Impact(Thing hitThing)`, `ThingWithComps.Destroy(DestroyMode)` prefix filtered to `ProjectileCE` instances, `Building_TurretGunCE.Tick()/BeginBurst()/BurstComplete()`, `CompAmmoUser.LoadAmmo(Thing, bool)`, and AMC `CompTurretModeSwap.TrySwapMode()` prefix/postfix. The AMC hook is resolved late, when loading has finished (and again on `telemetry_start`): AMC's code is loaded by AMC's own loader mod class, which the game may construct after the harness's.
+Two probes fill these tables, never both: the **CE probe** when Combat Extended is loaded, otherwise the **vanilla probe** (AMC's Standalone kernel and plain vanilla turrets/projectiles). The harness constructor decides (CE's assembly is loaded before it); `status.probe` says which. Both run the same hook bodies (`ProbeHooks`), so detail formats and the turret edge-trigger are identical; they differ only in the patched methods and the field readers. Hooks return at once unless a run is open, and a hook error becomes a `note` event instead of an exception in the game (tick hooks note only their first error per run).
+
+CE probe hooks (all resolved by name, missing CE = probe disabled, harness still loads): `ProjectileCE.Launch(Thing, Vector2, Thing)` (the terminal overload the 8-argument `Launch` calls), `ProjectileCE.Tick()`, `ProjectileCE.Impact(Thing hitThing)`, `ThingWithComps.Destroy(DestroyMode)` prefix filtered to `ProjectileCE` instances, `Building_TurretGunCE.Tick()/BeginBurst()/BurstComplete()`, `CompAmmoUser.LoadAmmo(Thing, bool)`, and AMC `CompTurretModeSwap.TrySwapMode()` prefix/postfix. The AMC hook is resolved late, when loading has finished (and again on `telemetry_start`): AMC's code is loaded by AMC's own loader mod class, which the game may construct after the harness's. It is installed with either probe.
+
+Vanilla probe hooks: `Projectile.Launch(Thing, Vector3, LocalTargetInfo, LocalTargetInfo, ProjectileHitFlags, bool, Thing, ThingDef)` (the virtual overload the 6-argument `Launch` calls), `Projectile.Tick()`, `Projectile.Impact(Thing, bool)`, `ThingWithComps.Destroy(DestroyMode)` prefix filtered to `Projectile`, `Building_TurretGun.Tick()/BeginBurst()/BurstComplete()`. Differences from CE values: `Projectile.Tick` runs every tick but movement happens in `TickInterval`, which runs every `UpdateRateTicks` (1 on screen, 15 off screen, so headless), so x/z of consecutive samples change in steps; xyz = `ExactPosition` and y/height = the projectile's draw altitude; speed = `def.projectile.speed`; shotAngle 0; shotRotation = flat heading origin->destination in degrees (0 = +z, clockwise); flightTicks = `ceil(StartingTicksToImpact) - ticksToImpact`; ticksToImpact = `ticksToImpact`. `Bullet.Impact` calls the base before applying damage, so `impact` pawn states are pre-damage. Turret `mag` comes from the `turret_ammo` resolver (-1 without an ammo comp) and the reloading flag from an `isReloading` member when the turret type has one. No `reload` events.
 
 ### Headless CE: the bounds shim
 

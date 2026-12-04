@@ -1,0 +1,295 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace RimTestHarness.Telemetry
+{
+    /// <summary>
+    /// How one backend's projectiles and turrets are read. CeProbe reads Combat Extended's fields, VanillaProbe reads
+    /// Verse.Projectile / RimWorld.Building_TurretGun. At most one probe is installed, and it sets ProbeHooks.Reader.
+    /// </summary>
+    public abstract class ProbeReader
+    {
+        public abstract bool IsProjectile(object thing);
+        public abstract Vector3 Position(object proj);
+        public abstract float Speed(object proj);
+        public abstract float ShotAngle(object proj);
+        public abstract float ShotRotation(object proj);
+        public abstract int FlightTicks(object proj);
+        public abstract int TicksToImpact(object proj);
+        public abstract Thing Launcher(object proj);
+        public abstract LocalTargetInfo IntendedTarget(object proj);
+        public abstract int Warmup(object turret);
+        public abstract int Cooldown(object turret);
+        public abstract bool Reloading(object turret);
+        /// <summary>Rounds in the magazine, -1 when the turret has no ammo comp.</summary>
+        public abstract int Mag(object turret);
+        public abstract TurretTop Top(object turret);
+    }
+
+    /// <summary>
+    /// Hook bodies shared by both probes: they build the events and samples (detail formats, turret edge-trigger) from
+    /// whatever the installed probe's Reader returns. Patched methods are given as object/Thing parameters, so the same
+    /// body serves CE and vanilla types. Every hook returns at once unless TelemetryStore.Active, and never throws into
+    /// the game: an error becomes a 'note' event (tick hooks note only their first error per run).
+    /// </summary>
+    public static class ProbeHooks
+    {
+        public const float RotationEpsilon = 0.01f;
+        public static ProbeReader Reader;
+
+        static readonly Dictionary<int, TurretSample> lastTurret = new Dictionary<int, TurretSample>();
+        static readonly HashSet<int> launched = new HashSet<int>();
+        static bool projTickErrorNoted, turretTickErrorNoted;
+
+        internal static TelemetryStore Store => TelemetryStore.Instance;
+        internal static int Tick => Current.Game?.tickManager?.TicksGame ?? -1;
+
+        /// <summary>Which probe feeds the tables: "ce", "vanilla" or "none".</summary>
+        public static string ProbeName => CeProbe.Available ? "ce" : VanillaProbe.Available ? "vanilla" : "none";
+
+        /// <summary>Install log of the probe in use, or of both when neither is.</summary>
+        public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.InstallLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
+
+        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; }
+
+        internal static void Patch(Harmony h, System.Reflection.MethodInfo target, string probe, string prefix = null, string postfix = null)
+        {
+            if (target == null) throw new MissingMethodException(probe + " probe: target method missing for " + (prefix ?? postfix));
+            h.Patch(target,
+                prefix: prefix != null ? new HarmonyMethod(typeof(ProbeHooks), prefix) : null,
+                postfix: postfix != null ? new HarmonyMethod(typeof(ProbeHooks), postfix) : null);
+        }
+
+        // ------------------------------------------------------------ projectile hooks
+
+        public static void Post_Launch(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var t = (Thing)__instance;
+                launched.Add(t.thingIDNumber);
+                var p = r.Position(__instance);
+                var tgt = r.IntendedTarget(__instance);
+                var launcher = r.Launcher(__instance);
+                var e = new Evt
+                {
+                    tick = Tick, type = EvType.launch, id = t.thingIDNumber, otherId = launcher?.thingIDNumber ?? -1,
+                    x = p.x, y = p.y, z = p.z, f1 = r.ShotAngle(__instance), f2 = r.ShotRotation(__instance),
+                    tx = tgt.IsValid ? tgt.Cell.x : -1, tz = tgt.IsValid ? tgt.Cell.z : -1,
+                    detail = t.def.defName + "|speed=" + r.Speed(__instance).ToString("F2") + "|launcher=" + (launcher?.def?.defName ?? "null") + "|target=" + (tgt.IsValid ? (tgt.HasThing ? tgt.Thing.def.defName + "#" + tgt.Thing.thingIDNumber : "cell") : "none"),
+                };
+                store.PushEvent(e);
+            }
+            catch (Exception ex) { Note("launch hook error: " + ex.Message); }
+        }
+
+        public static void Post_ProjTick(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var t = (Thing)__instance;
+                var p = r.Position(__instance);
+                var s = new ProjSample
+                {
+                    tick = Tick, id = t.thingIDNumber, x = p.x, y = p.y, z = p.z, height = p.y,
+                    speed = r.Speed(__instance), angle = r.ShotAngle(__instance), rot = r.ShotRotation(__instance),
+                    flight = r.FlightTicks(__instance), tti = r.TicksToImpact(__instance),
+                };
+                store.Proj.TryPush(s);
+            }
+            catch (Exception ex)
+            {
+                if (!projTickErrorNoted) { projTickErrorNoted = true; Note("projectile tick hook error (noted once per run): " + ex.Message); }
+            }
+        }
+
+        public static void Post_Impact(object __instance, Thing hitThing)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var t = (Thing)__instance;
+                var p = r.Position(__instance);
+                store.PushEvent(new Evt
+                {
+                    tick = Tick, type = EvType.impact, id = t.thingIDNumber, otherId = hitThing?.thingIDNumber ?? -1,
+                    x = p.x, y = p.y, z = p.z, f1 = r.Speed(__instance), f2 = r.FlightTicks(__instance),
+                    detail = hitThing != null ? hitThing.def.defName + (hitThing is Pawn pw ? "|pawn|" + (pw.Dead ? "dead" : pw.Downed ? "downed" : "up") : "") : "ground",
+                });
+            }
+            catch (Exception ex) { Note("impact hook error: " + ex.Message); }
+        }
+
+        public static void Pre_Destroy(ThingWithComps __instance)
+        {
+            if (!TelemetryStore.Active || __instance == null) return;
+            var r = Reader;
+            if (r == null || !r.IsProjectile(__instance)) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                var p = r.Position(__instance);
+                store.PushEvent(new Evt { tick = Tick, type = EvType.destroy, id = __instance.thingIDNumber, otherId = -1, x = p.x, y = p.y, z = p.z, f1 = r.FlightTicks(__instance), detail = __instance.def.defName });
+                launched.Remove(__instance.thingIDNumber);
+            }
+            catch (Exception ex) { Note("destroy hook error: " + ex.Message); }
+        }
+
+        // ------------------------------------------------------------ turret hooks
+
+        public static void Post_TurretTick(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var turret = (Building_Turret)__instance;
+                int id = turret.thingIDNumber;
+                var target = turret.CurrentTarget;
+                int warm = r.Warmup(__instance), cool = r.Cooldown(__instance);
+                bool reloading = r.Reloading(__instance);
+                int mag = r.Mag(__instance);
+                var cur = new TurretSample
+                {
+                    tick = Tick, id = id, rot = TopRot(__instance),
+                    targetId = target.IsValid ? (target.HasThing ? target.Thing.thingIDNumber : 0) : -1,
+                    tx = target.IsValid ? target.Cell.x : -1, tz = target.IsValid ? target.Cell.z : -1,
+                    warmup = warm, cooldown = cool, mag = mag,
+                    flags = (warm > 0 ? 1 : 0) | (cool > 0 ? 2 : 0) | (target.IsValid ? 4 : 0) | (reloading ? 8 : 0),
+                };
+                bool emit;
+                if (!lastTurret.TryGetValue(id, out var last)) emit = true;
+                else
+                {
+                    emit = Mathf.Abs(cur.rot - last.rot) > RotationEpsilon
+                        || cur.targetId != last.targetId || cur.tx != last.tx || cur.tz != last.tz
+                        || (cur.flags & ~4) != (last.flags & ~4)
+                        || cur.mag != last.mag;
+                    if (cur.targetId != last.targetId || cur.tx != last.tx || cur.tz != last.tz)
+                    {
+                        store.PushEvent(new Evt { tick = cur.tick, type = EvType.target_change, id = id, otherId = cur.targetId, tx = cur.tx, tz = cur.tz, x = turret.Position.x, z = turret.Position.z, detail = target.IsValid && target.HasThing ? target.Thing.def.defName : (target.IsValid ? "cell" : "none") });
+                    }
+                }
+                if (emit)
+                {
+                    store.Turret.TryPush(cur);
+                    lastTurret[id] = cur;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!turretTickErrorNoted) { turretTickErrorNoted = true; Note("turret tick hook error (noted once per run): " + ex.Message); }
+            }
+        }
+
+        public static void Post_BeginBurst(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; if (store == null || Reader == null) return;
+                var turret = (Building_Turret)__instance;
+                var target = turret.CurrentTarget;
+                int shots = -1;
+                try { shots = turret.AttackVerb?.verbProps?.burstShotCount ?? -1; } catch { }
+                store.PushEvent(new Evt
+                {
+                    tick = Tick, type = EvType.burst_begin, id = turret.thingIDNumber, otherId = target.IsValid && target.HasThing ? target.Thing.thingIDNumber : -1,
+                    x = turret.Position.x, z = turret.Position.z, f1 = shots, f2 = TopRot(__instance),
+                    tx = target.IsValid ? target.Cell.x : -1, tz = target.IsValid ? target.Cell.z : -1,
+                    detail = turret.def.defName + "|verb=" + (turret.AttackVerb?.GetType().Name ?? "null") + "|target=" + (target.IsValid ? (target.HasThing ? target.Thing.def.defName : "cell") : "none"),
+                });
+            }
+            catch (Exception ex) { Note("burst_begin hook error: " + ex.Message); }
+        }
+
+        public static void Post_BurstComplete(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; var r = Reader; if (store == null || r == null) return;
+                var turret = (Building_Turret)__instance;
+                store.PushEvent(new Evt { tick = Tick, type = EvType.burst_complete, id = turret.thingIDNumber, otherId = -1, x = turret.Position.x, z = turret.Position.z, f1 = r.Cooldown(__instance), f2 = r.Mag(__instance), detail = turret.def.defName });
+            }
+            catch (Exception ex) { Note("burst_complete hook error: " + ex.Message); }
+        }
+
+        static float TopRot(object turret) { var top = Reader.Top(turret); return top != null ? top.CurRotation : 0f; }
+
+        // ------------------------------------------------------------ AMC mode swap (either probe)
+
+        static bool amcHookDone;
+
+        /// <summary>
+        /// Patches AMC's CompTurretModeSwap.TrySwapMode once AMC's types exist. AMC's code is loaded by AMC's own loader mod
+        /// class, and the game constructs mod classes in no fixed order, so this is not done from the harness constructor:
+        /// HarnessMod calls it when loading has finished, telemetry_start calls it again. Idempotent; without a probe or AMC
+        /// nothing is patched. Main thread only.
+        /// </summary>
+        public static void TryInstallAmcHook(Harmony harmony)
+        {
+            if (amcHookDone || ProbeName == "none" || harmony == null) return;
+            try
+            {
+                var tModeSwap = Reflect.T("AbsolutelyMoreCannons.CompTurretModeSwap");
+                if (tModeSwap == null) return;
+                amcHookDone = true;
+                var swap = AccessTools.Method(tModeSwap, "TrySwapMode");
+                if (swap != null) harmony.Patch(swap, prefix: new HarmonyMethod(typeof(ProbeHooks), nameof(Pre_ModeSwap)), postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(Post_ModeSwap)));
+                AppendLog(swap != null ? "; AMC CompTurretModeSwap.TrySwapMode patched" : "; AMC TrySwapMode not found");
+            }
+            catch (Exception ex)
+            {
+                amcHookDone = true;
+                AppendLog("; AMC hook install failed: " + ex.Message);
+                Log.Warning("[RimTestHarness] AMC mode-swap hook not installed: " + ex.Message);
+            }
+        }
+
+        static void AppendLog(string text)
+        {
+            if (CeProbe.Available) CeProbe.InstallLog += text; else VanillaProbe.InstallLog += text;
+        }
+
+        [ThreadStatic] static int swapOldId; [ThreadStatic] static IntVec3 swapCell; [ThreadStatic] static Map swapMap; [ThreadStatic] static string swapOldDef;
+        public static void Pre_ModeSwap(object __instance)
+        {
+            try
+            {
+                var comp = (ThingComp)__instance;
+                swapOldId = comp.parent?.thingIDNumber ?? -1; swapCell = comp.parent?.Position ?? IntVec3.Invalid; swapMap = comp.parent?.Map; swapOldDef = comp.parent?.def?.defName;
+            }
+            catch { }
+        }
+        public static void Post_ModeSwap(object __instance)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                Thing replacement = null;
+                if (swapMap != null && swapCell.IsValid)
+                    foreach (var th in swapMap.thingGrid.ThingsListAt(swapCell)) if (th is Building_Turret && th.thingIDNumber != swapOldId) { replacement = th; break; }
+                store.PushEvent(new Evt { tick = Tick, type = EvType.mode_swap, id = swapOldId, otherId = replacement?.thingIDNumber ?? -1, x = swapCell.x, z = swapCell.z, detail = swapOldDef + "->" + (replacement?.def?.defName ?? "none") });
+                if (replacement != null) lastTurret.Remove(swapOldId);
+            }
+            catch (Exception ex) { Note("mode_swap hook error: " + ex.Message); }
+        }
+
+        public static void Note(string text)
+        {
+            var store = Store; if (store == null) return;
+            store.PushEvent(new Evt { tick = Tick, type = EvType.note, id = -1, otherId = -1, detail = text });
+        }
+    }
+}
