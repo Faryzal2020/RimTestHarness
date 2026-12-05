@@ -3,7 +3,8 @@ import { launch, call, quit, MODS, runDir } from './lib.mjs';
 
 // Acting tools, in both AMC backends: pawn_hold (a held hostile stays on its cell through an ordered job and stays a
 // valid target), pawn_down, launch events naming their target (target_id), fleck events, launch_projectile (kernel
-// projectiles in Standalone mode, refused for Combat Extended's own class), damage_thing and ignite_thing.
+// projectiles in Standalone mode, refused for Combat Extended's own class), damage_thing, ignite_thing, set_roof and
+// set_guest_status.
 // Optional argument: standalone | ce (default: both, one game after the other).
 const MODES = {
   standalone: { mods: [MODS.CORE, MODS.HARMONY, MODS.AMC, MODS.HARNESS], extra: '-AmcStandalone', backend: 'Standalone' },
@@ -106,6 +107,32 @@ async function run(name) {
     const missing = await raw(port, 'pawn_hold', { id: held.id });
     assert.equal(missing.ok, false);
     assert.match(missing.error, /ticks/);
+
+    // ---- set_roof: a thick roof over 9 cells and off again; an unknown roof is refused. set_guest_status: a hostile
+    // becomes the player's prisoner and stays one, then is none; an unknown status is refused.
+    const roofCell = await call(port, 'find_cell', { x: cell.x - 10, z: cell.z - 6, radius: 20 });
+    const roofed = await call(port, 'set_roof', { x: roofCell.x, z: roofCell.z, roof: 'RoofRockThick', radius: 1.5 });
+    assert.equal(roofed.count, 9, JSON.stringify(roofed));
+    assert.ok(roofed.cells.every((c) => c.roof === 'RoofRockThick' && c.thick === true), JSON.stringify(roofed));
+    assert.equal((await call(port, 'cell_info', roofCell)).roofed, true);
+    const unroofed = await call(port, 'set_roof', { x: roofCell.x, z: roofCell.z, roof: 'none', radius: 1.5 });
+    assert.ok(unroofed.cells.every((c) => c.roof === null && c.thick === false), JSON.stringify(unroofed));
+    assert.equal((await call(port, 'cell_info', roofCell)).roofed, false);
+    const badRoof = await raw(port, 'set_roof', { x: roofCell.x, z: roofCell.z, roof: 'NoSuchRoof' });
+    assert.equal(badRoof.ok, false);
+    assert.match(badRoof.error, /RoofDef/);
+    const captive = await call(port, 'spawn_pawn', { kindDef: TARGET_KIND, faction: 'hostile', x: roofCell.x, z: roofCell.z });
+    const prisoner = await call(port, 'set_guest_status', { id: captive.id, status: 'Prisoner' });
+    assert.equal(prisoner.isPrisoner, true, JSON.stringify(prisoner));
+    assert.ok(prisoner.hostFaction, JSON.stringify(prisoner));
+    await call(port, 'tick', { n: 60 });
+    assert.equal((await call(port, 'read_object', { root: `thing:${captive.id}`, path: 'IsPrisoner' })).value, true);
+    const freed = await call(port, 'set_guest_status', { id: captive.id, status: 'none' });
+    assert.equal(freed.isPrisoner, false, JSON.stringify(freed));
+    const badStatus = await raw(port, 'set_guest_status', { id: captive.id, status: 'Emperor' });
+    assert.equal(badStatus.ok, false);
+    assert.match(badStatus.error, /unknown status/);
+    await call(port, 'destroy_thing', { id: captive.id });
 
     await call(port, 'telemetry_stop').catch(() => {});
     await call(port, 'telemetry_start', { runId: `action_commands_${name}_${Date.now()}` });

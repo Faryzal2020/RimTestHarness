@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using Verse;
@@ -8,7 +9,8 @@ using Verse.AI;
 namespace RimTestHarness
 {
     /// <summary>
-    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, launch_projectile.
+    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, set_roof, set_guest_status,
+    /// launch_projectile.
     /// The Harmony patches they need (the damage watch, the hold) are installed on first use, so a run that never calls
     /// them carries none of them.
     /// </summary>
@@ -105,6 +107,51 @@ namespace RimTestHarness
                 bool released = PawnHold.Release(p);
                 HealthUtility.DamageUntilDowned(p, allowBleedingWounds: false);
                 return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, health = p.health?.summaryHealth?.SummaryHealthPercent };
+            });
+
+            Commands.Register("set_roof", "Set or clear the roof of the cells within radius of a cell (RoofGrid.SetRoof; no collapse check, so a roof stays without support). args: x, z, radius (0: the cell only), roof (a RoofDef name, e.g. RoofRockThick, or none), mapId. Returns the cells changed, each with its roof read back", a =>
+            {
+                var map = Commands.MapArg(a);
+                var center = Commands.CellArg(a, map);
+                var roofName = a.Req("roof");
+                RoofDef roof = null;
+                if (!string.Equals(roofName, "none", StringComparison.OrdinalIgnoreCase))
+                    roof = DefDatabase<RoofDef>.GetNamedSilentFail(roofName) ?? throw new CommandException("no RoofDef " + roofName + " (or none)");
+                float radius = a.Float("radius", 0f);
+                if (radius < 0f) throw new CommandException("radius must be >= 0");
+                var cells = new List<object>();
+                foreach (var c in GenRadial.RadialCellsAround(center, radius, useCenter: true))
+                {
+                    if (!c.InBounds(map)) continue;
+                    map.roofGrid.SetRoof(c, roof);
+                    var now = map.roofGrid.RoofAt(c);
+                    cells.Add(new { x = c.x, z = c.z, roof = now?.defName, thick = now?.isThickRoof ?? false });
+                }
+                return new { count = cells.Count, cells };
+            });
+
+            Commands.Register("set_guest_status", "Make a pawn a prisoner, guest or slave of a faction, or none of these (Pawn_GuestTracker.SetGuestStatus). args: id, status (Prisoner, Guest, Slave or none), faction (player, or a faction def name or name; not used for none). Returns isPrisoner, isSlave, hostFaction, hostileToPlayer", a =>
+            {
+                var p = Commands.ReqPawn(a, "id");
+                if (p.guest == null) throw new CommandException($"pawn {p.thingIDNumber} has no guest tracker");
+                var statusName = a.Req("status");
+                if (string.Equals(statusName, "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    p.guest.SetGuestStatus(null);
+                }
+                else
+                {
+                    if (!Enum.TryParse(statusName, ignoreCase: true, out GuestStatus status))
+                        throw new CommandException($"unknown status {statusName}; one of {string.Join(", ", Enum.GetNames(typeof(GuestStatus)))}, none");
+                    var factionArg = a.Str("faction") ?? "player";
+                    Faction faction = string.Equals(factionArg, "player", StringComparison.OrdinalIgnoreCase)
+                        ? Faction.OfPlayer
+                        : Find.FactionManager.AllFactions.FirstOrDefault(f => f.def.defName == factionArg || f.Name == factionArg)
+                          ?? throw new CommandException("no faction " + factionArg);
+                    if (p.Faction == faction) throw new CommandException($"pawn {p.thingIDNumber} belongs to {faction.Name}; it cannot be its {status}");
+                    p.guest.SetGuestStatus(faction, status);
+                }
+                return new { id = p.thingIDNumber, isPrisoner = p.IsPrisoner, isSlave = p.IsSlave, hostFaction = p.HostFaction?.Name, hostileToPlayer = p.HostileTo(Faction.OfPlayer) };
             });
 
             Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell (Projectile.Launch, hit flags All). Only for classes built on Verse.Projectile (every AMC kernel projectile); Combat Extended's ProjectileCE is refused. args: def, x, z, tx, tz, launcherId (none), mapId. Returns the projectile's id", a =>
