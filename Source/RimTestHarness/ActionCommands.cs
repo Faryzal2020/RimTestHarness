@@ -100,13 +100,24 @@ namespace RimTestHarness
                 return new { id = p.thingIDNumber, held = true, cell = Commands.Cell(hold.Cell), untilTick = hold.Until, curJob = p.CurJobDef?.defName };
             });
 
-            Commands.Register("pawn_down", "Down a pawn without killing it: releases any pawn_hold, then HealthUtility.DamageUntilDowned (the game's 'Damage until down' debug action) without bleeding wounds. args: id. Returns downed, dead", a =>
+            Commands.Register("pawn_down", "Down a pawn without killing it, for a long time: releases any pawn_hold, then HealthUtility.DamageUntilDowned (the game's 'Damage until down' debug action) without bleeding wounds, then the game's Anesthetic hediff (sedated: consciousness at most 0.01), which keeps it down for at least 15000 ticks. args: id. Returns downed, dead, keptDownBy", a =>
             {
                 var p = Commands.ReqPawn(a, "id");
                 if (p.Dead) throw new CommandException($"pawn {p.thingIDNumber} is dead");
                 bool released = PawnHold.Release(p);
                 HealthUtility.DamageUntilDowned(p, allowBleedingWounds: false);
-                return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, health = p.health?.summaryHealth?.SummaryHealthPercent };
+                // A pawn downed by pain shock stands up again as soon as natural healing takes its pain under the
+                // threshold (DamageUntilDowned stops at the first downing, so the pain can sit right at it; seen a few
+                // hundred ticks later). The anesthetic is a lasting cause: at severity 1 it is in its "sedated" stage
+                // (consciousness at most 0.01, so the pawn cannot be awake and stays downed) until its severity has
+                // fallen under 0.8 (-0.8 a day: 15000 ticks).
+                bool kept = false;
+                if (p.Downed && !p.Dead)
+                {
+                    p.health.AddHediff(HediffDefOf.Anesthetic);
+                    kept = true;
+                }
+                return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, keptDownBy = kept ? "Anesthetic" : null, health = p.health?.summaryHealth?.SummaryHealthPercent };
             });
 
             Commands.Register("set_roof", "Set or clear the roof of the cells within radius of a cell (RoofGrid.SetRoof; no collapse check, so a roof stays without support). args: x, z, radius (0: the cell only), roof (a RoofDef name, e.g. RoofRockThick, or none), mapId. Returns the cells changed, each with its roof read back", a =>

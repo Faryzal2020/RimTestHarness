@@ -12,6 +12,9 @@ const MODES = {
 };
 const TURRET = 'Turret_U20mmFlak38_Base';
 const TARGET_KIND = 'Drifter';
+// pawn_down's lasting check: this many more downed pawns, watched this long.
+const DOWN_EXTRA = 11;
+const DOWN_TICKS = 2000;
 // Projectiles launch_projectile must launch in Standalone mode (kernel classes); in CE mode both are ProjectileCE.
 const PROJECTILES = ['Bullet_20x138mm_AP', 'Airburst_Fragment'];
 
@@ -104,6 +107,23 @@ async function run(name) {
     const down = await call(port, 'pawn_down', { id: held.id });
     assert.equal(down.downed, true, JSON.stringify(down));
     assert.equal(down.dead, false, JSON.stringify(down));
+    assert.equal(down.keptDownBy, 'Anesthetic', JSON.stringify(down));
+    // pawn_down lasts: the downed pawn and DOWN_EXTRA more stay downed (and alive) for DOWN_TICKS ticks. Without the
+    // anesthetic about 1 pawn in 20 downed by pain shock stood up within a few hundred ticks.
+    const downed = [held.id];
+    for (let i = 0; i < DOWN_EXTRA; i++) {
+      const c = await call(port, 'find_cell', { x: cell.x - 10 + (i % 4) * 2, z: cell.z + 4 + Math.floor(i / 4) * 2, radius: 20 });
+      const p = await spawnHeld(port, c.x, c.z, 100);
+      const d = await call(port, 'pawn_down', { id: p.id });
+      assert.deepEqual([d.downed, d.dead, d.keptDownBy], [true, false, 'Anesthetic'], JSON.stringify(d));
+      downed.push(p.id);
+    }
+    await call(port, 'tick', { n: DOWN_TICKS });
+    for (const id of downed) {
+      const q = await pawnOf(port, id);
+      assert.deepEqual([q.pawn.downed, q.pawn.dead], [true, false], `pawn ${id} after ${DOWN_TICKS} ticks: ${JSON.stringify(q.pawn)}`);
+    }
+    for (const id of downed.slice(1)) await call(port, 'destroy_thing', { id });
     const missing = await raw(port, 'pawn_hold', { id: held.id });
     assert.equal(missing.ok, false);
     assert.match(missing.error, /ticks/);
