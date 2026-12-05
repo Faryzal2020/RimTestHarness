@@ -116,6 +116,8 @@ namespace RimTestHarness.Telemetry
                 ProbeHooks.Patch(harmony, AccessTools.Method(tTurret, "BurstComplete", Type.EmptyTypes), "CE", postfix: nameof(ProbeHooks.Post_BurstComplete));
                 if (tAmmoUser != null)
                 {
+                    // Every call is recorded, whatever the method returns (CE's returns void); only the kernel's
+                    // bool-returning LoadAmmo is filtered on its result (VanillaProbe.TryInstallReloadHook).
                     var load = AccessTools.Method(tAmmoUser, "LoadAmmo", new[] { typeof(Thing), typeof(bool) }) ?? throw new MissingMethodException("CE probe: target method missing for Post_LoadAmmo");
                     harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(ProbeHooks.Post_LoadAmmo)));
                 }

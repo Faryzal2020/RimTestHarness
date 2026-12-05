@@ -186,6 +186,9 @@ namespace RimTestHarness
                     curJob = p.jobs?.curJob?.def?.defName,
                     curJobTarget = p.jobs?.curJob != null ? TargetSummary(p.jobs.curJob.targetA) : null,
                     health = p.health?.summaryHealth?.SummaryHealthPercent,
+                    // The Violent work tag disabled (backstory, trait, ...): such a pawn will not fire a weapon or a
+                    // manned turret's gun.
+                    incapableOfViolence = p.WorkTagIsDisabled(WorkTags.Violent),
                     hostileToPlayer = p.HostileTo(Faction.OfPlayer),
                 };
             }

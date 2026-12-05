@@ -28,6 +28,7 @@ namespace RimTestHarness.Telemetry
     ///   TurretCommands.MagCount when the turret is a backend turret (-1 otherwise, or when that turret has no ammo comp).
     /// Reload events: same fields as the CE probe's (ProbeHooks.Post_LoadAmmo); CurMagCount and CurrentAmmo read on the
     ///   backend CompAmmoUser type; the turret holding a gun is a Building_TurretGun on the current map whose gun is it.
+    ///   When that LoadAmmo returns bool (the kernel's), only calls that returned true are recorded (Post_LoadAmmoBool).
     /// Values without a vanilla counterpart: shot angle 0; shot rotation = flat heading origin->destination in degrees
     ///   (Vector3.AngleFlat: 0 = +z, clockwise); flight ticks = ceil(StartingTicksToImpact) - ticksToImpact.
     /// </summary>
@@ -176,8 +177,10 @@ namespace RimTestHarness.Telemetry
                 reloadHookDone = true;
                 gCompMag = Reflect.GetterOrNull<int>(tAmmoUser, "CurMagCount");
                 gCompCurrentAmmo = Reflect.GetterOrNull<Def>(tAmmoUser, "CurrentAmmo");
-                harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(ProbeHooks.Post_LoadAmmo)));
-                reloadHookLog = "; " + tAmmoUser.FullName + ".LoadAmmo patched (reload events)";
+                // A LoadAmmo that returns bool reports whether it loaded anything: record only the loads that did.
+                bool returnsBool = load.ReturnType == typeof(bool);
+                harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), returnsBool ? nameof(ProbeHooks.Post_LoadAmmoBool) : nameof(ProbeHooks.Post_LoadAmmo)));
+                reloadHookLog = "; " + tAmmoUser.FullName + ".LoadAmmo patched (reload events" + (returnsBool ? ", when it returns true)" : ")");
             }
             catch (Exception ex)
             {

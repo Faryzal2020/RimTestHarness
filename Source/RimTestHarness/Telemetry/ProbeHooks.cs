@@ -237,7 +237,9 @@ namespace RimTestHarness.Telemetry
         /// <summary>
         /// Postfix on CompAmmoUser.LoadAmmo(Thing, bool) of either backend. The comp lives on a turret's (unspawned) gun or on
         /// a spawned holder such as an autoloader: id = the turret holding the gun, else the comp's parent; otherId = the
-        /// comp's parent; f1 = magazine after; detail = ammo|gun=parentDef.
+        /// comp's parent; f1 = magazine after; detail = ammo|gun=parentDef. Used as is for a LoadAmmo that returns nothing
+        /// (Combat Extended's): every call is recorded. A LoadAmmo that returns bool (the AMC Standalone kernel's) is
+        /// patched with <see cref="Post_LoadAmmoBool"/> instead.
         /// </summary>
         public static void Post_LoadAmmo(object __instance)
         {
@@ -259,6 +261,15 @@ namespace RimTestHarness.Telemetry
                 store.PushEvent(new Evt { tick = Tick, type = EvType.reload, id = turretId >= 0 ? turretId : (gun?.thingIDNumber ?? -1), otherId = gun?.thingIDNumber ?? -1, f1 = mag, x = holder?.Position.x ?? 0, z = holder?.Position.z ?? 0, detail = (ammoDef?.defName ?? "?") + "|gun=" + (gun?.def?.defName ?? "?") });
             }
             catch (Exception ex) { Note("reload hook error: " + ex.Message); }
+        }
+
+        /// <summary>
+        /// Postfix on a CompAmmoUser.LoadAmmo(Thing, bool) that returns bool (the AMC Standalone kernel's, which returns
+        /// false when it loaded nothing): records the <see cref="Post_LoadAmmo"/> event only when the load returned true.
+        /// </summary>
+        public static void Post_LoadAmmoBool(object __instance, bool __result)
+        {
+            if (__result) Post_LoadAmmo(__instance);
         }
 
         // ------------------------------------------------------------ AMC mode swap (either probe)
