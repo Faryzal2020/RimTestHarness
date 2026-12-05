@@ -61,7 +61,7 @@ namespace RimTestHarness
                 };
             });
 
-            Commands.Register("set_member", "Set a field or property by reflection. args: root (as read_object), path (dotted; the last segment is the member set), value (required: bool, number, string, enum name, def name, thing:<id> or a thing id, or an explicit null), mapId. Returns old and new (read back)", a =>
+            Commands.Register("set_member", "Set a field or property by reflection. args: root (as read_object), path (dotted; the last segment is the member set), value (required: bool, number, string, enum name, def name, thing:<id> or a thing id, a LocalTargetInfo as thing:<id> or invalid, or an explicit null), mapId. Returns old and new (read back)", a =>
             {
                 // A missing key and an explicit JSON null both read as null from the JsonObject: tell them apart.
                 if (!a.O.ContainsKey("value")) throw new CommandException("value is required (pass null explicitly to set null)");
@@ -328,7 +328,8 @@ namespace RimTestHarness
 
         // ------------------------------------------------------------------ values
 
-        /// <summary>A JSON value as the member's type: bool, number, string, enum name, def name, thing (thing:&lt;id&gt; or id), null.</summary>
+        /// <summary>A JSON value as the member's type: bool, number, string, enum name, def name, thing (thing:&lt;id&gt; or id), a
+        /// LocalTargetInfo on a thing (the same forms) or "invalid", null.</summary>
         static object Convert(JsonNode node, Type type)
         {
             var under = Nullable.GetUnderlyingType(type);
@@ -365,6 +366,18 @@ namespace RimTestHarness
                     return db.GetMethod("GetNamedSilentFail", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { s })
                         ?? throw new CommandException($"no {type.Name} {s}");
                 }
+                else if (type == typeof(LocalTargetInfo) && s != null)
+                {
+                    // A target: "invalid" clears it, otherwise a thing as below (thing:<id> or a thing id).
+                    if (s.Equals("invalid", StringComparison.OrdinalIgnoreCase)) return LocalTargetInfo.Invalid;
+                    Thing t = ThingById(s.StartsWith("thing:", StringComparison.Ordinal) ? s.Substring(6) : s);
+                    if (t != null) return new LocalTargetInfo(t);
+                }
+                else if (type == typeof(LocalTargetInfo) && jv.TryGetValue<long>(out var targetId))
+                {
+                    Thing t = ThingById(targetId.ToString(CultureInfo.InvariantCulture));
+                    if (t != null) return new LocalTargetInfo(t);
+                }
                 else if (typeof(Thing).IsAssignableFrom(type))
                 {
                     Thing t = s != null ? (s.StartsWith("thing:", StringComparison.Ordinal) ? ThingById(s.Substring(6)) : ThingById(s))
@@ -375,7 +388,7 @@ namespace RimTestHarness
             }
             catch (CommandException) { throw; }
             catch (Exception e) { throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name}: {e.Message}"); }
-            throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name} (supported: bool, number, string, enum name, def name, thing:<id>)");
+            throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name} (supported: bool, number, string, enum name, def name, thing:<id>, a target: thing:<id> or invalid)");
         }
     }
 }

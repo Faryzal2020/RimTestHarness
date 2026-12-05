@@ -71,6 +71,17 @@ async function run(name) {
     assert.equal(noValue.ok, false);
     assert.match(noValue.error, /value is required/);
 
+    // set_member sets a LocalTargetInfo from thing:<id>, and clears it with "invalid": the turret's current target
+    // (vanilla's protected currentTargetInt without CE, CE's public field with it) reads back through CurrentTarget.
+    const drifter = await call(port, 'spawn_pawn', { kindDef: 'Drifter', faction: 'hostile', x: cell.x + 6, z: cell.z });
+    const setTarget = await call(port, 'set_member', { root: `thing:${id}`, path: 'currentTargetInt', value: `thing:${drifter.id}` });
+    assert.match(String(setTarget.type), /LocalTargetInfo/, JSON.stringify(setTarget));
+    assert.equal((await call(port, 'read_object', { root: `thing:${id}`, path: 'CurrentTarget.Thing.thingIDNumber' })).value, drifter.id);
+    await call(port, 'set_member', { root: `thing:${id}`, path: 'currentTargetInt', value: 'invalid' });
+    assert.equal((await call(port, 'read_object', { root: `thing:${id}`, path: 'CurrentTarget.IsValid' })).value, false);
+    const badTarget = await raw(port, 'set_member', { root: `thing:${id}`, path: 'currentTargetInt', value: true });
+    assert.equal(badTarget.ok, false);
+
     // A map component by type name is an object.
     const smoke = await call(port, 'read_object', { root: 'mapComponent:MapComponent_TurretSmokeManager' });
     assert.ok(smoke.value && typeof smoke.value === 'object' && !Array.isArray(smoke.value), JSON.stringify(smoke).slice(0, 300));
