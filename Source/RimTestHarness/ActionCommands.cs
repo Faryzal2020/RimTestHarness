@@ -209,10 +209,15 @@ namespace RimTestHarness
         {
             holds.Remove(hold.Pawn.thingIDNumber);
             var p = hold.Pawn;
-            if (endJob && p.Spawned && !p.Dead && IsHoldJob(hold, p.CurJob)) p.jobs.EndCurrentJob(JobCondition.InterruptForced);
+            if (endJob && InCurrentGame(p) && !p.Dead && IsHoldJob(hold, p.CurJob)) p.jobs.EndCurrentJob(JobCondition.InterruptForced);
         }
 
-        static bool Active(Hold h) => h.Pawn.Spawned && !h.Pawn.Dead && !h.Pawn.Downed && Now < h.Until;
+        // A pawn of an earlier game (a new game was started while it was held) still reads as spawned, and its Map (looked
+        // up by index) is a map of the new game, which does not list it; its hold ends without touching it (its faction
+        // has no relations in the new game).
+        static bool InCurrentGame(Pawn p) => p.Spawned && p.Map != null && System.Linq.Enumerable.Contains(p.Map.mapPawns.AllPawnsSpawned, p);
+
+        static bool Active(Hold h) => InCurrentGame(h.Pawn) && !h.Pawn.Dead && !h.Pawn.Downed && Now < h.Until;
 
         // A job ended may go back to JobMaker's pool and come out again as another job: the load id tells them apart.
         static bool IsHoldJob(Hold h, Job j) => j != null && j == h.Job && j.loadID == h.JobLoadId;
@@ -281,8 +286,8 @@ namespace RimTestHarness
             for (int i = 0; i < ending.Count; i++)
             {
                 var h = ending[i];
-                // A pawn that is downed, dead or gone keeps whatever job the game gave it.
-                End(h, endJob: h.Pawn.Spawned && !h.Pawn.Dead && !h.Pawn.Downed);
+                // A pawn that is downed, dead, gone or of an earlier game keeps whatever job the game gave it.
+                End(h, endJob: InCurrentGame(h.Pawn) && !h.Pawn.Dead && !h.Pawn.Downed);
             }
             ending.Clear();
         }

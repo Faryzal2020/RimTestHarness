@@ -196,6 +196,25 @@ async function run(name) {
     const warnings = (await call(port, 'log', { since: cursor, level: 'warning', limit: 50 })).entries.map(firstLine);
     if (warnings.length) console.log(`warnings (${name}): ${JSON.stringify(warnings)}`);
 
+    // ---- a hold of an earlier game does nothing in the next one: a pawn held for 100 ticks, then a new quicktest game
+    // ticked past the tick the hold would have ended at logs no error (the old pawn's hold is dropped; its job is never
+    // ended in the new game, where its faction has no relations).
+    const staleCell = await call(port, 'find_cell', { x: cell.x - 10, z: cell.z + 6, radius: 20 });
+    const stale = await call(port, 'spawn_pawn', { kindDef: TARGET_KIND, faction: 'hostile', x: staleCell.x, z: staleCell.z });
+    const staleHold = await call(port, 'pawn_hold', { id: stale.id, ticks: 100 });
+    assert.equal(staleHold.held, true, JSON.stringify(staleHold));
+    await call(port, 'new_quicktest_game');
+    for (let i = 0; i < 240; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const s = await raw(port, 'status', {}).catch(() => null);
+      if (s?.ok && s.result.programState === 'Playing' && !s.result.anyLongEvent) break;
+    }
+    const staleCursor = (await call(port, 'status')).logCount;
+    const newGameTick = (await call(port, 'status')).ticksGame;
+    await call(port, 'tick', { n: Math.max(0, staleHold.untilTick - newGameTick) + 300 });
+    const staleErrors = (await call(port, 'log', { since: staleCursor, level: 'error', limit: 50 })).entries.map(firstLine);
+    assert.deepEqual(staleErrors, [], `errors after a new game outlived an old hold: ${JSON.stringify(staleErrors)}`);
+
     console.log(`PASS action_commands ${name} (held ${held.id} at ${held.x},${held.z}; shot target ${shot.target_id}; flecks ${fleckSummary}; impacts ${JSON.stringify(launched)}; Bomb 50 -> ${lost}; fire ${fire.how})`);
   } finally { await quit(savedata); }
 }
