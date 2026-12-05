@@ -1,0 +1,290 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using RimWorld;
+using Verse;
+using Verse.AI;
+
+namespace RimTestHarness
+{
+    /// <summary>
+    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, launch_projectile.
+    /// The Harmony patches they need (the damage watch, the hold) are installed on first use, so a run that never calls
+    /// them carries none of them.
+    /// </summary>
+    public static class ActionCommands
+    {
+        public static void RegisterAll()
+        {
+            Commands.Register("damage_thing", "Thing.TakeDamage with a DamageInfo of any DamageDef. args: id, def (DamageDef), amount, armorPenetration (the def's default, else 0), instigatorId, angle (-1). Returns hpBefore, hpAfter (null for a pawn), absorbed, destroyed, totalDamageDealt, and for a pawn healthBefore/After, downed, dead", a =>
+            {
+                var t = Commands.ReqThing(a);
+                var defName = a.Req("def");
+                var ddef = DefDatabase<DamageDef>.GetNamedSilentFail(defName) ?? throw new CommandException("no DamageDef " + defName);
+                if (!a.Has("amount")) throw new CommandException("missing argument 'amount'");
+                float amount = a.Float("amount", 0f);
+                float ap = a.Has("armorPenetration") ? a.Float("armorPenetration", 0f) : Math.Max(0f, ddef.defaultArmorPenetration);
+                Thing instigator = a.Has("instigatorId") ? Commands.ReqThing(a, "instigatorId") : null;
+                float angle = a.Float("angle", -1f);
+                var pawn = t as Pawn;
+                int? hpBefore = t.def.useHitPoints ? t.HitPoints : (int?)null;
+                float? healthBefore = pawn?.health?.summaryHealth?.SummaryHealthPercent;
+                var dinfo = new DamageInfo(ddef, amount, ap, angle, instigator);
+                var result = DamageWatch.TakeDamage(t, dinfo, out bool applied);
+                return new Dictionary<string, object>
+                {
+                    ["id"] = t.thingIDNumber,
+                    ["def"] = t.def.defName,
+                    ["damageDef"] = ddef.defName,
+                    ["amount"] = amount,
+                    ["armorPenetration"] = ap,
+                    ["hpBefore"] = hpBefore,
+                    ["hpAfter"] = t.def.useHitPoints ? t.HitPoints : (int?)null,
+                    // The damage worker's Apply was never reached: PreApplyDamage absorbed it (a shield, a comp), the amount
+                    // was 0, or a mod's patch on TakeDamage stopped it.
+                    ["absorbed"] = !applied,
+                    ["destroyed"] = t.Destroyed,
+                    ["totalDamageDealt"] = result?.totalDamageDealt ?? 0f,
+                    ["deflected"] = result?.deflected ?? false,
+                    ["healthBefore"] = healthBefore,
+                    ["healthAfter"] = pawn?.health?.summaryHealth?.SummaryHealthPercent,
+                    ["downed"] = pawn != null ? pawn.Downed : (bool?)null,
+                    ["dead"] = pawn != null ? pawn.Dead : (bool?)null,
+                };
+            });
+
+            Commands.Register("ignite_thing", "Set a thing on fire with the game's FireUtility: TryAttachFire for a thing that can carry a fire (a pawn), else TryStartFireIn on the cells under it (its position first). args: id, size (fire size, 1). Returns how (attached, started, none), cell, burning (Thing.IsBurning: a fire on it or under it)", a =>
+            {
+                var t = Commands.ReqThing(a);
+                float size = a.Float("size", 1f);
+                string how = "none";
+                IntVec3? cell = null;
+                if (t.CanEverAttachFire())
+                {
+                    t.TryAttachFire(size, null);
+                    how = "attached";
+                }
+                else
+                {
+                    var map = t.Map;
+                    var cells = new List<IntVec3> { t.Position };
+                    foreach (var c in t.OccupiedRect()) if (c != t.Position) cells.Add(c);
+                    foreach (var c in cells)
+                    {
+                        if (!FireUtility.TryStartFireIn(c, map, size, null)) continue;
+                        how = "started"; cell = c;
+                        break;
+                    }
+                }
+                bool burning = t.IsBurning();
+                var r = new Dictionary<string, object> { ["id"] = t.thingIDNumber, ["def"] = t.def.defName, ["how"] = how, ["burning"] = burning };
+                if (cell.HasValue) r["cell"] = Commands.Cell(cell.Value);
+                if (how == "none") r["reason"] = "no fire could be attached or started: FireUtility.ChanceToStartFireIn is 0 under it (nothing there, terrain included, is flammable) or a fire is already there";
+                return r;
+            });
+
+            Commands.Register("pawn_hold", "Hold a pawn on its cell for ticks: every job it would start becomes a Wait job, and it starts no verb (attack) and no mental state. Released after ticks, or at once with ticks 0, or when it is downed, killed or despawned. args: id, ticks", a =>
+            {
+                var p = Commands.ReqPawn(a, "id");
+                int ticks = a.ReqInt("ticks");
+                if (ticks < 0) throw new CommandException("ticks must be >= 0 (0 releases)");
+                if (ticks == 0)
+                {
+                    bool released = PawnHold.Release(p);
+                    return new { id = p.thingIDNumber, held = false, released, curJob = p.CurJobDef?.defName };
+                }
+                if (p.Dead || p.Downed) throw new CommandException($"pawn {p.thingIDNumber} is {(p.Dead ? "dead" : "downed")}; only a standing pawn can be held");
+                var hold = PawnHold.Start(p, ticks);
+                return new { id = p.thingIDNumber, held = true, cell = Commands.Cell(hold.Cell), untilTick = hold.Until, curJob = p.CurJobDef?.defName };
+            });
+
+            Commands.Register("pawn_down", "Down a pawn without killing it: releases any pawn_hold, then HealthUtility.DamageUntilDowned (the game's 'Damage until down' debug action) without bleeding wounds. args: id. Returns downed, dead", a =>
+            {
+                var p = Commands.ReqPawn(a, "id");
+                if (p.Dead) throw new CommandException($"pawn {p.thingIDNumber} is dead");
+                bool released = PawnHold.Release(p);
+                HealthUtility.DamageUntilDowned(p, allowBleedingWounds: false);
+                return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, health = p.health?.summaryHealth?.SummaryHealthPercent };
+            });
+
+            Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell (Projectile.Launch, hit flags All). Only for classes built on Verse.Projectile (every AMC kernel projectile); Combat Extended's ProjectileCE is refused. args: def, x, z, tx, tz, launcherId (none), mapId. Returns the projectile's id", a =>
+            {
+                var map = Commands.MapArg(a);
+                var defName = a.Req("def");
+                var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName) ?? throw new CommandException("no ThingDef " + defName);
+                if (def.thingClass == null || !typeof(Projectile).IsAssignableFrom(def.thingClass))
+                    throw new CommandException($"{def.defName} is a {def.thingClass?.FullName ?? "null class"}, not built on Verse.Projectile (Combat Extended's projectiles are not); launch it through its own launcher");
+                var from = Commands.CellArg(a, map);
+                var to = Commands.CellArg(a, map, "tx", "tz");
+                Thing launcher = a.Has("launcherId") ? Commands.ReqThing(a, "launcherId") : null;
+                var proj = (Projectile)GenSpawn.Spawn(ThingMaker.MakeThing(def), from, map);
+                var target = new LocalTargetInfo(to);
+                proj.Launch(launcher, from.ToVector3Shifted(), target, target, ProjectileHitFlags.All, false, null, null);
+                return new { id = proj.thingIDNumber, def = def.defName, @class = proj.GetType().FullName, from = Commands.Cell(from), to = Commands.Cell(to), launcherId = launcher?.thingIDNumber ?? -1 };
+            });
+        }
+
+        /// <summary>
+        /// Calls Thing.TakeDamage and reports whether the damage worker's Apply ran: a prefix on the worker type's Apply
+        /// (installed once per type) sets a flag while a damage_thing call is in progress.
+        /// </summary>
+        static class DamageWatch
+        {
+            static readonly HashSet<System.Reflection.MethodBase> patched = new HashSet<System.Reflection.MethodBase>();
+            static bool watching, applied;
+
+            public static DamageWorker.DamageResult TakeDamage(Thing t, DamageInfo dinfo, out bool wasApplied)
+            {
+                var worker = dinfo.Def.Worker;
+                var apply = AccessTools.Method(worker.GetType(), nameof(DamageWorker.Apply), new[] { typeof(DamageInfo), typeof(Thing) })
+                    ?? throw new CommandException($"{worker.GetType().FullName} has no Apply(DamageInfo, Thing)");
+                if (patched.Add(apply))
+                    HarnessMod.Harmony.Patch(apply, prefix: new HarmonyMethod(typeof(DamageWatch), nameof(Pre_Apply)));
+                watching = true; applied = false;
+                try { return t.TakeDamage(dinfo); }
+                finally { watching = false; wasApplied = applied; }
+            }
+
+            public static void Pre_Apply() { if (watching) applied = true; }
+        }
+    }
+
+    /// <summary>
+    /// pawn_hold: a held pawn's every StartJob is replaced by its hold job (a Wait job on its cell, which never expires),
+    /// or skipped while that job runs; Verb.TryStartCastOn (every ranged and melee attack, Combat Extended's verbs included:
+    /// they call the base) and MentalStateHandler.TryStartMentalState return false for it. A postfix on
+    /// TickManager.DoSingleTick releases holds that ran out or whose pawn is downed, dead or gone. Patched on first use.
+    /// </summary>
+    public static class PawnHold
+    {
+        public sealed class Hold
+        {
+            public Pawn Pawn;
+            public IntVec3 Cell;
+            public int Until;
+            public Job Job;
+            public int JobLoadId;
+        }
+
+        static readonly Dictionary<int, Hold> holds = new Dictionary<int, Hold>();
+        static readonly List<Hold> ending = new List<Hold>();
+        static bool patched;
+
+        static int Now => Find.TickManager?.TicksGame ?? 0;
+
+        public static Hold Start(Pawn p, int ticks)
+        {
+            EnsurePatched();
+            if (!holds.TryGetValue(p.thingIDNumber, out var hold) || hold.Pawn != p)
+            {
+                hold = new Hold { Pawn = p };
+                holds[p.thingIDNumber] = hold;
+            }
+            hold.Cell = p.Position;
+            hold.Until = Now + ticks;
+            // Registered first, so anything the steps below start goes through the hold.
+            p.MentalState?.RecoverFromState();
+            p.jobs?.ClearQueuedJobs();
+            p.pather?.StopDead();
+            p.stances?.CancelBusyStanceHard();
+            if (p.verbTracker?.AllVerbs != null) foreach (var v in p.verbTracker.AllVerbs) v.Reset();
+            if (p.equipment != null) foreach (var v in p.equipment.AllEquipmentVerbs) v.Reset();
+            if (!IsHoldJob(hold, p.CurJob))
+            {
+                NewHoldJob(hold);
+                p.jobs.StartJob(hold.Job, JobCondition.InterruptForced);
+            }
+            return hold;
+        }
+
+        /// <summary>Ends a pawn's hold (its hold job too, so it picks a job of its own). False when it was not held.</summary>
+        public static bool Release(Pawn p)
+        {
+            if (!holds.TryGetValue(p.thingIDNumber, out var hold) || hold.Pawn != p) return false;
+            End(hold, endJob: true);
+            return true;
+        }
+
+        static void End(Hold hold, bool endJob)
+        {
+            holds.Remove(hold.Pawn.thingIDNumber);
+            var p = hold.Pawn;
+            if (endJob && p.Spawned && !p.Dead && IsHoldJob(hold, p.CurJob)) p.jobs.EndCurrentJob(JobCondition.InterruptForced);
+        }
+
+        static bool Active(Hold h) => h.Pawn.Spawned && !h.Pawn.Dead && !h.Pawn.Downed && Now < h.Until;
+
+        // A job ended may go back to JobMaker's pool and come out again as another job: the load id tells them apart.
+        static bool IsHoldJob(Hold h, Job j) => j != null && j == h.Job && j.loadID == h.JobLoadId;
+
+        static void NewHoldJob(Hold h)
+        {
+            var j = JobMaker.MakeJob(JobDefOf.Wait, h.Pawn.Position);
+            j.expiryInterval = -1;
+            j.canUseRangedWeapon = false;
+            h.Job = j;
+            h.JobLoadId = j.loadID;
+        }
+
+        static bool TryGet(Pawn p, out Hold h)
+        {
+            h = null;
+            return p != null && holds.Count > 0 && holds.TryGetValue(p.thingIDNumber, out h) && h.Pawn == p;
+        }
+
+        static void EnsurePatched()
+        {
+            if (patched) return;
+            var h = HarnessMod.Harmony;
+            h.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.StartJob)) ?? throw new MissingMethodException("Pawn_JobTracker.StartJob"),
+                prefix: new HarmonyMethod(typeof(PawnHold), nameof(Pre_StartJob)));
+            h.Patch(AccessTools.Method(typeof(Verb), nameof(Verb.TryStartCastOn), new[] { typeof(LocalTargetInfo), typeof(LocalTargetInfo), typeof(bool), typeof(bool), typeof(bool), typeof(bool) }) ?? throw new MissingMethodException("Verb.TryStartCastOn"),
+                prefix: new HarmonyMethod(typeof(PawnHold), nameof(Pre_TryStartCastOn)));
+            h.Patch(AccessTools.Method(typeof(MentalStateHandler), nameof(MentalStateHandler.TryStartMentalState)) ?? throw new MissingMethodException("MentalStateHandler.TryStartMentalState"),
+                prefix: new HarmonyMethod(typeof(PawnHold), nameof(Pre_TryStartMentalState)));
+            h.Patch(AccessTools.Method(typeof(TickManager), nameof(TickManager.DoSingleTick)) ?? throw new MissingMethodException("TickManager.DoSingleTick"),
+                postfix: new HarmonyMethod(typeof(PawnHold), nameof(Post_DoSingleTick)));
+            patched = true;
+        }
+
+        public static bool Pre_StartJob(ref Job newJob, Pawn_JobTracker __instance, Pawn ___pawn)
+        {
+            if (!TryGet(___pawn, out var hold)) return true;
+            if (!Active(hold)) { End(hold, endJob: false); return true; }
+            if (IsHoldJob(hold, newJob)) return true;
+            if (newJob != null) ___pawn.ClearReservationsForJob(newJob);
+            if (IsHoldJob(hold, __instance.curJob)) return false;
+            NewHoldJob(hold);
+            newJob = hold.Job;
+            return true;
+        }
+
+        public static bool Pre_TryStartCastOn(Verb __instance, ref bool __result)
+        {
+            if (holds.Count == 0 || !(__instance.caster is Pawn p) || !TryGet(p, out var hold) || !Active(hold)) return true;
+            __result = false;
+            return false;
+        }
+
+        public static bool Pre_TryStartMentalState(Pawn ___pawn, ref bool __result)
+        {
+            if (!TryGet(___pawn, out var hold) || !Active(hold)) return true;
+            __result = false;
+            return false;
+        }
+
+        public static void Post_DoSingleTick()
+        {
+            if (holds.Count == 0) return;
+            ending.Clear();
+            foreach (var h in holds.Values) if (!Active(h)) ending.Add(h);
+            for (int i = 0; i < ending.Count; i++)
+            {
+                var h = ending[i];
+                // A pawn that is downed, dead or gone keeps whatever job the game gave it.
+                End(h, endJob: h.Pawn.Spawned && !h.Pawn.Dead && !h.Pawn.Downed);
+            }
+            ending.Clear();
+        }
+    }
+}

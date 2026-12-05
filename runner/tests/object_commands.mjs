@@ -66,6 +66,10 @@ async function run(name) {
     assert.equal(set.old, pc.value);
     assert.equal(set.new, !pc.value);
     assert.equal((await call(port, 'read_object', { root: comp, path: 'prioritizeClosestEnabled' })).value, !pc.value);
+    // Without a value key nothing is written (not a silent null).
+    const noValue = await raw(port, 'set_member', { root: comp, path: 'prioritizeClosestEnabled' });
+    assert.equal(noValue.ok, false);
+    assert.match(noValue.error, /value is required/);
 
     // A map component by type name is an object.
     const smoke = await call(port, 'read_object', { root: 'mapComponent:MapComponent_TurretSmokeManager' });

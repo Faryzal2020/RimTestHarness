@@ -931,6 +931,7 @@ namespace RimTestHarness
             ModCommands.Register();
             DefCommands.RegisterAll();
             ObjectCommands.RegisterAll();
+            ActionCommands.RegisterAll();
             TurretCommands.RegisterAll();
             UiCommands.RegisterAll();
             EconomyCommands.RegisterAll();

@@ -67,13 +67,15 @@ namespace RimTestHarness.Telemetry
             Exec(writer, "PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;");
             Exec(writer, @"
 CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY, started_tick INTEGER, started_at TEXT, stopped_tick INTEGER, stopped_at TEXT, meta TEXT, dropped_proj INTEGER, dropped_turret INTEGER, dropped_events INTEGER);
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, tick INTEGER, type TEXT, id INTEGER, other_id INTEGER, x REAL, y REAL, z REAL, f1 REAL, f2 REAL, tx REAL, tz REAL, detail TEXT);
+CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, tick INTEGER, type TEXT, id INTEGER, other_id INTEGER, x REAL, y REAL, z REAL, f1 REAL, f2 REAL, tx REAL, tz REAL, detail TEXT, target_id INTEGER);
 CREATE TABLE IF NOT EXISTS proj_samples(run_id TEXT, tick INTEGER, id INTEGER, x REAL, y REAL, z REAL, height REAL, speed REAL, shot_angle REAL, shot_rotation REAL, flight_ticks INTEGER, ticks_to_impact INTEGER);
 CREATE TABLE IF NOT EXISTS turret_samples(run_id TEXT, tick INTEGER, id INTEGER, rotation REAL, target_id INTEGER, target_x INTEGER, target_z INTEGER, warmup INTEGER, cooldown INTEGER, mag INTEGER, flags INTEGER);
 CREATE INDEX IF NOT EXISTS ix_proj ON proj_samples(id, tick);
 CREATE INDEX IF NOT EXISTS ix_turret ON turret_samples(id, tick);
 CREATE INDEX IF NOT EXISTS ix_events_id ON events(id, tick);
 CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, tick);");
+            // A db file written by an older harness under the same run id lacks target_id.
+            if (!HasColumn(writer, "events", "target_id")) Exec(writer, "ALTER TABLE events ADD COLUMN target_id INTEGER;");
             using (var c = writer.CreateCommand())
             {
                 c.CommandText = "INSERT OR REPLACE INTO runs(run_id, started_tick, started_at, meta) VALUES($r,$t,$a,$m)";
@@ -84,8 +86,8 @@ CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, tick);");
                 "$r", "$tick", "$id", "$x", "$y", "$z", "$h", "$s", "$a", "$rot", "$f", "$tti");
             insTurret = Prepare(writer, "INSERT INTO turret_samples VALUES($r,$tick,$id,$rot,$tid,$tx,$tz,$w,$c,$m,$fl)", out pTurret,
                 "$r", "$tick", "$id", "$rot", "$tid", "$tx", "$tz", "$w", "$c", "$m", "$fl");
-            insEvt = Prepare(writer, "INSERT INTO events(run_id,tick,type,id,other_id,x,y,z,f1,f2,tx,tz,detail) VALUES($r,$tick,$type,$id,$oid,$x,$y,$z,$f1,$f2,$tx,$tz,$d)", out pEvt,
-                "$r", "$tick", "$type", "$id", "$oid", "$x", "$y", "$z", "$f1", "$f2", "$tx", "$tz", "$d");
+            insEvt = Prepare(writer, "INSERT INTO events(run_id,tick,type,id,other_id,x,y,z,f1,f2,tx,tz,detail,target_id) VALUES($r,$tick,$type,$id,$oid,$x,$y,$z,$f1,$f2,$tx,$tz,$d,$tid)", out pEvt,
+                "$r", "$tick", "$type", "$id", "$oid", "$x", "$y", "$z", "$f1", "$f2", "$tx", "$tz", "$d", "$tid");
             pProj[0].Value = runId; pTurret[0].Value = runId; pEvt[0].Value = runId;
 
             reader = new SqliteConnection($"Data Source={DbPath}");
@@ -105,6 +107,14 @@ CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, tick);");
             ps = new SqliteParameter[names.Length];
             for (int i = 0; i < names.Length; i++) { ps[i] = cmd.Parameters.Add(names[i], SqliteType.Real); }
             return cmd;
+        }
+
+        static bool HasColumn(SqliteConnection c, string table, string column)
+        {
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM pragma_table_info($t) WHERE name=$c";
+            cmd.Parameters.AddWithValue("$t", table); cmd.Parameters.AddWithValue("$c", column);
+            return Convert.ToInt64(cmd.ExecuteScalar()) > 0;
         }
 
         static void Exec(SqliteConnection c, string sql)
@@ -152,6 +162,7 @@ CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, tick);");
             {
                 pEvt[1].Value = e.tick; pEvt[2].Value = e.type.ToString(); pEvt[3].Value = e.id; pEvt[4].Value = e.otherId; pEvt[5].Value = e.x; pEvt[6].Value = e.y; pEvt[7].Value = e.z;
                 pEvt[8].Value = e.f1; pEvt[9].Value = e.f2; pEvt[10].Value = e.tx; pEvt[11].Value = e.tz; pEvt[12].Value = (object)e.detail ?? DBNull.Value;
+                pEvt[13].Value = e.type == EvType.launch ? (object)e.targetId : DBNull.Value;
                 insEvt.ExecuteNonQuery(); WrittenEvents++;
             }
             tx.Commit();

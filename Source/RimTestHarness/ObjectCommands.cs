@@ -61,8 +61,10 @@ namespace RimTestHarness
                 };
             });
 
-            Commands.Register("set_member", "Set a field or property by reflection. args: root (as read_object), path (dotted; the last segment is the member set), value (bool, number, string, enum name, def name, thing:<id> or a thing id, null), mapId. Returns old and new (read back)", a =>
+            Commands.Register("set_member", "Set a field or property by reflection. args: root (as read_object), path (dotted; the last segment is the member set), value (required: bool, number, string, enum name, def name, thing:<id> or a thing id, or an explicit null), mapId. Returns old and new (read back)", a =>
             {
+                // A missing key and an explicit JSON null both read as null from the JsonObject: tell them apart.
+                if (!a.O.ContainsKey("value")) throw new CommandException("value is required (pass null explicitly to set null)");
                 var segs = ParsePath(a.Req("path"));
                 if (segs.Count == 0) throw new CommandException("path is empty");
                 var last = segs[segs.Count - 1];
@@ -83,11 +85,18 @@ namespace RimTestHarness
                     var p = (PropertyInfo)member;
                     if (p.GetSetMethod(true) == null) throw new CommandException($"property '{last.Name}' has no setter");
                     memberType = p.PropertyType;
-                    old = p.CanRead ? p.GetValue(target) : null;
+                    old = p.CanRead ? Invoke(p.GetGetMethod(true), target, new object[0]) : null;
                 }
                 var value = Convert(a.O["value"], memberType);
-                if (member is FieldInfo ff) ff.SetValue(target, value); else ((PropertyInfo)member).SetValue(target, value);
-                var now = member is FieldInfo fr ? fr.GetValue(target) : (((PropertyInfo)member).CanRead ? ((PropertyInfo)member).GetValue(target) : value);
+                object now;
+                if (member is FieldInfo ff) { ff.SetValue(target, value); now = ff.GetValue(target); }
+                else
+                {
+                    // Through Invoke, so a throwing setter or getter names its own exception (as read_object's getter path does).
+                    var pp = (PropertyInfo)member;
+                    Invoke(pp.GetSetMethod(true), target, new[] { value });
+                    now = pp.CanRead ? Invoke(pp.GetGetMethod(true), target, new object[0]) : value;
+                }
                 return new Dictionary<string, object>
                 {
                     ["root"] = a.Str("root"),

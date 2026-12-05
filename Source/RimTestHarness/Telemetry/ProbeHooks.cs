@@ -51,6 +51,10 @@ namespace RimTestHarness.Telemetry
         static readonly HashSet<int> launched = new HashSet<int>();
         static bool projTickErrorNoted, turretTickErrorNoted;
 
+        /// <summary>At most this many fleck events per run: a large explosion throws thousands.</summary>
+        public const int FleckCap = 5000;
+        static int flecksThisRun;
+
         internal static TelemetryStore Store => TelemetryStore.Instance;
         internal static int Tick => Current.Game?.tickManager?.TicksGame ?? -1;
 
@@ -60,7 +64,7 @@ namespace RimTestHarness.Telemetry
         /// <summary>Install log of the probe in use, or of both when neither is.</summary>
         public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.FullLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
 
-        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; VanillaProbe.ResetPerRunState(); }
+        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; flecksThisRun = 0; VanillaProbe.ResetPerRunState(); }
 
         internal static void Patch(Harmony h, System.Reflection.MethodInfo target, string probe, string prefix = null, string postfix = null)
         {
@@ -88,6 +92,7 @@ namespace RimTestHarness.Telemetry
                     tick = Tick, type = EvType.launch, id = t.thingIDNumber, otherId = launcher?.thingIDNumber ?? -1,
                     x = p.x, y = p.y, z = p.z, f1 = r.ShotAngle(__instance), f2 = r.ShotRotation(__instance),
                     tx = tgt.IsValid ? tgt.Cell.x : -1, tz = tgt.IsValid ? tgt.Cell.z : -1,
+                    targetId = tgt.IsValid ? (tgt.HasThing ? tgt.Thing.thingIDNumber : 0) : -1,
                     detail = t.def.defName + "|speed=" + r.Speed(__instance).ToString("F2") + "|launcher=" + (launcher?.def?.defName ?? "null") + "|target=" + (tgt.IsValid ? (tgt.HasThing ? tgt.Thing.def.defName + "#" + tgt.Thing.thingIDNumber : "cell") : "none"),
                 };
                 store.PushEvent(e);
@@ -270,6 +275,35 @@ namespace RimTestHarness.Telemetry
         public static void Post_LoadAmmoBool(object __instance, bool __result)
         {
             if (__result) Post_LoadAmmo(__instance);
+        }
+
+        // ------------------------------------------------------------ fleck hook (either probe)
+
+        /// <summary>
+        /// Patches Verse.FleckManager.CreateFleck(FleckCreationData), the map's one entry point for flecks (every FleckMaker
+        /// helper, Combat Extended's and AMC's code call it), with <see cref="Post_CreateFleck"/>. Called by both probes'
+        /// TryInstall; throws like <see cref="Patch"/> when the method is missing, so a probe that cannot see flecks fails
+        /// to install rather than staying silent.
+        /// </summary>
+        internal static void PatchFleck(Harmony h, string probe)
+            => Patch(h, AccessTools.Method(typeof(FleckManager), nameof(FleckManager.CreateFleck), new[] { typeof(FleckCreationData) }), probe, postfix: nameof(Post_CreateFleck));
+
+        /// <summary>
+        /// fleck event: detail = fleck def name, xyz = the requested spawn position (y as given, before the manager sets
+        /// the altitude), f1 = scale. Capped at <see cref="FleckCap"/> per run; reaching the cap writes one note.
+        /// </summary>
+        public static void Post_CreateFleck(FleckCreationData fleckData)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                if (flecksThisRun >= FleckCap) return;
+                if (++flecksThisRun == FleckCap) Note("fleck cap reached: no more fleck events this run");
+                var p = fleckData.spawnPosition;
+                store.PushEvent(new Evt { tick = Tick, type = EvType.fleck, id = -1, otherId = -1, x = p.x, y = p.y, z = p.z, f1 = fleckData.scale, detail = fleckData.def?.defName });
+            }
+            catch (Exception ex) { Note("fleck hook error: " + ex.Message); }
         }
 
         // ------------------------------------------------------------ AMC mode swap (either probe)

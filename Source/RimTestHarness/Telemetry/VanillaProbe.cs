@@ -21,6 +21,7 @@ namespace RimTestHarness.Telemetry
     ///   Projectile.Impact(Thing hitThing, bool blockedByShield)  subclasses call base.Impact (Bullet.Impact first thing)
     ///   ThingWithComps.Destroy(DestroyMode) prefix, filtered to Projectile (Projectile does not override Destroy)
     ///   Building_TurretGun.Tick() / BeginBurst() / BurstComplete()
+    ///   FleckManager.CreateFleck(FleckCreationData) (ProbeHooks.PatchFleck; fleck events)
     ///   the backend CompAmmoUser.LoadAmmo(Thing, bool) (AMC Standalone kernel), late: see TryInstallReloadHook
     /// Read: Projectile.ExactPosition (y = def.Altitude, the draw altitude), origin, destination, ticksToImpact,
     ///   StartingTicksToImpact, Launcher, intendedTarget, def.projectile.speed; Building_TurretGun.burstWarmupTicksLeft,
@@ -143,6 +144,7 @@ namespace RimTestHarness.Telemetry
                 ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "Tick", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_TurretTick));
                 ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "BeginBurst", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_BeginBurst));
                 ProbeHooks.Patch(harmony, AccessTools.DeclaredMethod(tTurret, "BurstComplete", Type.EmptyTypes), "vanilla", postfix: nameof(ProbeHooks.Post_BurstComplete));
+                ProbeHooks.PatchFleck(harmony, "vanilla");
                 ProbeHooks.Reader = new VanillaReader();
                 Available = true;
                 InstallLog += "vanilla probe installed";

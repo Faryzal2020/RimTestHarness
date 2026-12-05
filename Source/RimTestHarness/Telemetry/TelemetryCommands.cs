@@ -47,7 +47,7 @@ namespace RimTestHarness.Telemetry
                 var store = ReqStore(); store.Flush();
                 int id = a.ReqInt("projId");
                 var samples = store.Query("SELECT tick,x,y,z,height,speed,shot_angle,shot_rotation,flight_ticks,ticks_to_impact FROM proj_samples WHERE id=$id ORDER BY tick", ("$id", id));
-                var events = store.Query("SELECT seq,tick,type,other_id,x,y,z,f1,f2,tx,tz,detail FROM events WHERE id=$id ORDER BY seq", ("$id", id));
+                var events = store.Query("SELECT seq,tick,type,other_id,x,y,z,f1,f2,tx,tz,detail,target_id FROM events WHERE id=$id ORDER BY seq", ("$id", id));
                 if (samples.Count == 0 && events.Count == 0) throw new CommandException($"no samples or events for projectile {id} in run {store.RunId}");
                 var launch = events.FirstOrDefault(e => (string)e["type"] == "launch");
                 var impact = events.FirstOrDefault(e => (string)e["type"] == "impact");
@@ -70,7 +70,7 @@ namespace RimTestHarness.Telemetry
                     projId = id,
                     runId = store.RunId,
                     def = launch != null ? ((string)launch["detail"])?.Split('|')[0] : null,
-                    launch = launch == null ? null : new { tick = L(launch["tick"]), cell = new { x = (int)Math.Floor(D(launch["x"])), z = (int)Math.Floor(D(launch["z"])) }, pos = new { x = D(launch["x"]), y = D(launch["y"]), z = D(launch["z"]) }, launcherId = L(launch["other_id"]), shotAngle = D(launch["f1"]), shotRotation = D(launch["f2"]), detail = launch["detail"] },
+                    launch = launch == null ? null : new { tick = L(launch["tick"]), cell = new { x = (int)Math.Floor(D(launch["x"])), z = (int)Math.Floor(D(launch["z"])) }, pos = new { x = D(launch["x"]), y = D(launch["y"]), z = D(launch["z"]) }, launcherId = L(launch["other_id"]), targetId = L(launch["target_id"]), shotAngle = D(launch["f1"]), shotRotation = D(launch["f2"]), detail = launch["detail"] },
                     intendedTargetCell = intendedCell,
                     impact = impact == null ? null : new { tick = L(impact["tick"]), cell = new { x = (int)Math.Floor(D(impact["x"])), z = (int)Math.Floor(D(impact["z"])) }, pos = new { x = D(impact["x"]), y = D(impact["y"]), z = D(impact["z"]) }, hitThingId = L(impact["other_id"]), hitThing = impact["detail"], speedAtImpact = D(impact["f1"]), flightTicks = (int)D(impact["f2"]) },
                     destroy = destroy == null ? null : new { tick = L(destroy["tick"]), flightTicks = (int)D(destroy["f1"]) },
@@ -128,7 +128,7 @@ namespace RimTestHarness.Telemetry
                 var where = "seq>$s"; var ps = new List<(string, object)> { ("$s", since), ("$l", limit) };
                 if (a.Has("type")) { where += " AND type=$t"; ps.Add(("$t", a.Str("type"))); }
                 if (a.Has("id")) { where += " AND id=$id"; ps.Add(("$id", a.Int("id", -1))); }
-                var rows = store.Query($"SELECT seq,tick,type,id,other_id,x,y,z,f1,f2,tx,tz,detail FROM events WHERE {where} ORDER BY seq LIMIT $l", ps.ToArray());
+                var rows = store.Query($"SELECT seq,tick,type,id,other_id,x,y,z,f1,f2,tx,tz,detail,target_id FROM events WHERE {where} ORDER BY seq LIMIT $l", ps.ToArray());
                 long next = rows.Count > 0 ? L(rows[rows.Count - 1]["seq"]) : since;
                 return new { count = rows.Count, next, events = rows };
             }, offThread: true);
