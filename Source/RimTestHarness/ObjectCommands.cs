@@ -328,8 +328,17 @@ namespace RimTestHarness
 
         // ------------------------------------------------------------------ values
 
+        // T when a List<T> can be assigned to a member of this type (List<T> itself, or an interface it implements such
+        // as IList<T>), else null.
+        static Type ListElementType(Type type)
+        {
+            Type element = type.IsGenericType ? type.GetGenericArguments().FirstOrDefault() : null;
+            if (element == null || type.GetGenericArguments().Length != 1) return null;
+            return type.IsAssignableFrom(typeof(List<>).MakeGenericType(element)) ? element : null;
+        }
+
         /// <summary>A JSON value as the member's type: bool, number, string, enum name, def name, thing (thing:&lt;id&gt; or id), a
-        /// LocalTargetInfo on a thing (the same forms) or "invalid", null.</summary>
+        /// LocalTargetInfo on a thing (the same forms) or "invalid", null; a JSON array as a new List&lt;T&gt; of such values.</summary>
         static object Convert(JsonNode node, Type type)
         {
             var under = Nullable.GetUnderlyingType(type);
@@ -339,7 +348,15 @@ namespace RimTestHarness
                 return null;
             }
             if (under != null) type = under;
-            var jv = node as JsonValue ?? throw new CommandException($"value must be a JSON scalar for {type.Name}");
+            if (node is JsonArray array)
+            {
+                // A JSON array sets a new List<T> (each element converted as a value of T) on a member a List<T> fits.
+                Type element = ListElementType(type) ?? throw new CommandException($"a JSON array cannot be assigned to {type.Name} (only to a List<T> member)");
+                var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(element));
+                foreach (JsonNode item in array) list.Add(Convert(item, element));
+                return list;
+            }
+            var jv = node as JsonValue ?? throw new CommandException($"value must be a JSON scalar or array for {type.Name}");
             string s = jv.TryGetValue<string>(out var str) ? str : null;
             try
             {
@@ -388,7 +405,7 @@ namespace RimTestHarness
             }
             catch (CommandException) { throw; }
             catch (Exception e) { throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name}: {e.Message}"); }
-            throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name} (supported: bool, number, string, enum name, def name, thing:<id>, a target: thing:<id> or invalid)");
+            throw new CommandException($"value {jv.ToJsonString()} cannot be converted to {type.Name} (supported: bool, number, string, enum name, def name, thing:<id>, a target: thing:<id> or invalid, an array for a List<T>)");
         }
     }
 }

@@ -82,6 +82,20 @@ async function run(name) {
     const badTarget = await raw(port, 'set_member', { root: `thing:${id}`, path: 'currentTargetInt', value: true });
     assert.equal(badTarget.ok, false);
 
+    // set_member sets a List<T> from a JSON array (a new list, elements converted to T); an array on a member that is
+    // not a list is refused. The barrel extension is the def's: its numbers are put back and checked.
+    const barrel = `comp:${id}:CompTurretBarrel`;
+    const counts = (await call(port, 'read_object', { root: barrel, path: 'Extension.selectableBurstCounts' })).value;
+    assert.ok(Array.isArray(counts) && counts.length > 0, `the Flak 38 has selectable burst counts: ${JSON.stringify(counts)}`);
+    await call(port, 'set_member', { root: barrel, path: 'Extension.selectableBurstCounts', value: [] });
+    assert.deepEqual((await call(port, 'read_object', { root: barrel, path: 'Extension.selectableBurstCounts' })).value, []);
+    assert.equal((await call(port, 'read_object', { root: barrel, path: 'GetCurrentBurstCount()' })).value, -1);
+    await call(port, 'set_member', { root: barrel, path: 'Extension.selectableBurstCounts', value: counts });
+    assert.deepEqual((await call(port, 'read_object', { root: barrel, path: 'Extension.selectableBurstCounts' })).value, counts);
+    const badList = await raw(port, 'set_member', { root: comp, path: 'prioritizeClosestEnabled', value: [true] });
+    assert.equal(badList.ok, false);
+    assert.match(badList.error, /List<T>/);
+
     // A map component by type name is an object.
     const smoke = await call(port, 'read_object', { root: 'mapComponent:MapComponent_TurretSmokeManager' });
     assert.ok(smoke.value && typeof smoke.value === 'object' && !Array.isArray(smoke.value), JSON.stringify(smoke).slice(0, 300));
