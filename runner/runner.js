@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { normalizeError, diffErrors, checkExpect } from './matrix-lib.js';
+import { normalizeError, diffErrors, checkExpect, resolveProbeArgs, packageIdOf, missingMods } from './matrix-lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOD_ROOT = path.resolve(__dirname, '..');
@@ -330,10 +330,34 @@ async function runControl(spec, name, runDir, port, opts) {
   return withGame(cfg, path.join(runDir, safeName(name)), port, opts, async (session) => ({ errors: await collectErrors(session) }));
 }
 
+// packageIds of the mods installed for the game at gameRoot: its Mods folder and the Steam Workshop folder next to it.
+function installedPackageIds(gameRoot) {
+  const ids = [];
+  for (const dir of [path.join(gameRoot, 'Mods'), path.resolve(gameRoot, '..', '..', 'workshop', 'content', '294100')]) {
+    if (!fs.existsSync(dir)) continue;
+    for (const name of fs.readdirSync(dir)) {
+      const about = path.join(dir, name, 'About', 'About.xml');
+      if (!fs.existsSync(about)) continue;
+      const id = packageIdOf(fs.readFileSync(about, 'utf8'));
+      if (id) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+// Why a case with skipUnlessInstalled is skipped (the packageIds not installed), or null.
+function caseSkipped(c, opts) {
+  if (c?.skipUnlessInstalled === undefined) return null;
+  const missing = missingMods(c.skipUnlessInstalled, installedPackageIds(opts.game ? path.resolve(opts.game) : DEFAULT_GAME_ROOT));
+  return missing.length ? `not installed: ${missing.join(', ')}` : null;
+}
+
 async function runCase(spec, c, controlResults, runDir, port, opts, usedDirs) {
   const result = { name: c.name, pass: false, failures: [], errorsTotal: 0, unexpectedErrors: [], probes: {} };
   try {
     if (!c.name || typeof c.name !== 'string') throw new Error('case has no name');
+    const skipped = caseSkipped(c, opts);
+    if (skipped) return { ...result, pass: true, skipped };
     let baselineErrors = [];
     if (c.baseline !== undefined) {
       const b = controlResults[c.baseline];
@@ -346,7 +370,10 @@ async function runCase(spec, c, controlResults, runDir, port, opts, usedDirs) {
     const expect = c.expect ?? {};
     await withGame(cfg, path.join(runDir, dirName), port, opts, async (session) => {
       for (const p of c.probes ?? []) {
-        const r = await call(session, p.cmd, p.args ?? {}, 120000);
+        let args;
+        try { args = resolveProbeArgs(p.args, result.probes); }
+        catch (e) { result.probes[p.as] = { error: e.message }; result.failures.push(`probe '${p.as}' (${p.cmd}) failed: ${e.message}`); continue; }
+        const r = await call(session, p.cmd, args, 120000);
         if (r.ok) result.probes[p.as] = r.result;
         else { result.probes[p.as] = { error: r.error, type: r.type }; result.failures.push(`probe '${p.as}' (${p.cmd}) failed: ${r.error}`); }
       }
@@ -387,6 +414,7 @@ async function cmdMatrix(specFile, opts) {
   for (const c of cases) {
     const name = c?.baseline;
     if (name === undefined || controlResults[name] || !spec.controls[name]) continue;
+    if (caseSkipped(c, opts)) continue; // a control only its skipped cases need is not run
     console.error(`matrix: control '${name}'`);
     try { controlResults[name] = await runControl(spec, name, runDir, port, opts); }
     catch (e) { controlResults[name] = { errors: [], error: String(e.message || e).split('\n')[0] }; }
@@ -396,6 +424,7 @@ async function cmdMatrix(specFile, opts) {
     console.error(`matrix: case '${c?.name}'`);
     const r = await runCase(spec, c ?? {}, controlResults, runDir, port, opts, usedDirs);
     report.cases.push(r);
+    if (r.skipped) { console.error(`matrix: ${r.name}: SKIPPED (${r.skipped})`); writeReport(); continue; }
     console.error(`matrix: ${r.name}: ${r.pass ? 'PASS' : 'FAIL'}${r.failures.length ? '\n  ' + r.failures.join('\n  ') : ''}`);
     writeReport();
   }

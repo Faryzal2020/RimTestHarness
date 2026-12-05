@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeError, diffErrors, getPath, checkExpect } from '../matrix-lib.js';
+import { normalizeError, diffErrors, getPath, checkExpect, resolveProbeArgs, packageIdOf, missingMods } from '../matrix-lib.js';
 
 test('normalizeError keeps the first line and masks digits', () => {
   assert.equal(normalizeError('  AsyncGPUReadback failed for tex 1234\n  at X'), 'AsyncGPUReadback failed for tex #');
@@ -24,4 +24,21 @@ test('checkExpect supports literal, range and contains', () => {
   const probes = { mode: { found: true, value: 'CE' }, defs: { count: 3 }, wins: { windows: [{ type: 'Dialog_MessageBox' }] } };
   assert.deepEqual(checkExpect(probes, { 'mode.value': 'CE', 'defs.count': { min: 1, max: 3 }, wins: { contains: 'Dialog_MessageBox' } }), []);
   assert.equal(checkExpect(probes, { 'mode.value': 'Standalone', 'defs.count': { min: 4 } }).length, 2);
+});
+test('resolveProbeArgs replaces whole-string references to earlier probe results', () => {
+  const probes = { turret: { id: 42, cell: { x: 3, z: 4 } }, flags: { on: true } };
+  const args = { id: '${turret.id}', x: '${turret.cell.x}', label: 'turret ${turret.id}', on: '${flags.on}', nested: { z: '${turret.cell.z}' }, list: ['${turret.id}', 7] };
+  assert.deepEqual(resolveProbeArgs(args, probes), { id: 42, x: 3, label: 'turret ${turret.id}', on: true, nested: { z: 4 }, list: [42, 7] });
+  assert.deepEqual(args.id, '${turret.id}', 'the spec is not changed');
+  assert.throws(() => resolveProbeArgs({ id: '${missing.id}' }, probes), /missing\.id/);
+  assert.deepEqual(resolveProbeArgs({ x: '${turret.cell.x}+4', z: '${turret.cell.z}-1' }, probes), { x: 7, z: 3 }, 'integer offsets');
+  assert.throws(() => resolveProbeArgs({ x: '${flags.on}+1' }, probes), /not a number/);
+});
+test('packageIdOf reads an About.xml packageId', () => {
+  assert.equal(packageIdOf('<ModMetaData>\n  <name>X</name>\n  <packageId> IssacZhuang.MuzzleFlash </packageId>\n</ModMetaData>'), 'IssacZhuang.MuzzleFlash');
+  assert.equal(packageIdOf('<ModMetaData><name>no id</name></ModMetaData>'), null);
+});
+test('missingMods compares packageIds without case', () => {
+  assert.deepEqual(missingMods(['issaczhuang.muzzleflash', 'kentington.saveourship2'], ['IssacZhuang.MuzzleFlash', 'brrainz.harmony']), ['kentington.saveourship2']);
+  assert.deepEqual(missingMods([], ['a']), []);
 });

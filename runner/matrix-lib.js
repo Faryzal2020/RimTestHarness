@@ -56,3 +56,37 @@ export function checkExpect(probes, expectProbes) {
   }
   return failures;
 }
+
+// A probe argument (at any depth) that is exactly "${<path>}" takes the value at that dotted path of the results of
+// the probes run before it, e.g. "${turret.id}" for the id a spawn_thing probe named `turret` returned; "${<path>}+N"
+// or "${<path>}-N" (N an integer) takes that number plus or minus N, e.g. "${cell.x}+4". Any other value is passed as
+// written. The spec itself is not changed. A reference that resolves to nothing, or an offset on a non-number, throws.
+export function resolveProbeArgs(args, probes) {
+  const walk = (v) => {
+    if (typeof v === 'string') {
+      const m = /^\$\{([^}]+)\}([+-]\d+)?$/.exec(v);
+      if (!m) return v;
+      const got = getPath(probes, m[1]);
+      if (got === undefined) throw new Error(`probe argument ${v}: no earlier probe result at ${m[1]}`);
+      if (m[2] === undefined) return got;
+      if (typeof got !== 'number') throw new Error(`probe argument ${v}: ${m[1]} is not a number`);
+      return got + Number(m[2]);
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return walk(args ?? {});
+}
+
+// The packageId of an About.xml text, trimmed, or null.
+export function packageIdOf(aboutXml) {
+  const m = /<packageId>\s*([^<\s]+)\s*<\/packageId>/i.exec(String(aboutXml ?? ''));
+  return m ? m[1] : null;
+}
+
+// The packageIds of `required` that `installed` lacks; packageIds compare without case, as the game compares them.
+export function missingMods(required, installed) {
+  const have = new Set((installed ?? []).map((p) => String(p).toLowerCase()));
+  return (required ?? []).filter((p) => !have.has(String(p).toLowerCase()));
+}
