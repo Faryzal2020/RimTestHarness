@@ -61,6 +61,10 @@ async function run(name) {
     const recoil0 = await call(port, 'read_object', { root: `comp:${id}:CompTurretBarrel`, path: 'barrelRecoilTicksRemaining[0]' });
     assert.equal(recoil0.value, recoil.items[0]);
 
+    // Every set_member below is read back: pause first, so no game tick runs between a set and its read. (A fresh
+    // game runs in real time between harness calls until paused; this turret has no FCS item, so it is inactive and
+    // its tick clears the target set below: with CE that read failed every time on 2026-12-05.)
+    await call(port, 'pause');
     // set_member flips the bool and returns old and new; read_object sees it.
     const set = await call(port, 'set_member', { root: comp, path: 'prioritizeClosestEnabled', value: !pc.value });
     assert.equal(set.old, pc.value);
