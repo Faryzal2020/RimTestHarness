@@ -231,41 +231,100 @@ namespace RimTestHarness
                     d["graphicDrawSize"] = new { x = t.Graphic.drawSize.x, y = t.Graphic.drawSize.y };
                 }
                 var comps = new Dictionary<string, object>();
-                var compState = new Dictionary<string, object>();
                 foreach (var c in twc2.AllComps)
                 {
                     try { var s = c.CompInspectStringExtra(); if (!string.IsNullOrEmpty(s)) comps[c.GetType().Name] = s; } catch { }
-                    var ct = c.GetType();
-                    if (ct.Namespace != null && !ct.Namespace.StartsWith("Verse") && !ct.Namespace.StartsWith("RimWorld"))
-                    {
-                        var fields = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var f in ct.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                        {
-                            try
-                            {
-                                var val = f.GetValue(c);
-                                fields[f.Name] = FormatReflectVal(val);
-                            }
-                            catch { }
-                        }
-                        foreach (var prop in ct.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                        {
-                            if (prop.GetIndexParameters().Length > 0 || fields.ContainsKey(prop.Name)) continue;
-                            try
-                            {
-                                var val = prop.GetValue(c);
-                                fields[prop.Name] = FormatReflectVal(val);
-                            }
-                            catch { }
-                        }
-                        compState[ct.Name] = fields;
-                    }
                 }
                 d["compInspect"] = comps;
+                var compState = CompState(twc2);
                 if (compState.Count > 0) d["compState"] = compState;
+                if (t is Building_Turret && TurretGun(t) is ThingWithComps gun)
+                {
+                    var gunState = CompState(gun);
+                    if (gunState.Count > 0) d["gunCompState"] = gunState;
+                }
                 try { d["inspect"] = t.GetInspectString(); } catch { }
             }
             return d;
+        }
+
+        /// <summary>The gun of a turret: a backend turret's Gun, else the vanilla Building_TurretGun.gun; null for other things.</summary>
+        internal static Thing TurretGun(Thing t)
+        {
+            if (Reflect.Member(t.GetType(), "Gun") != null) { try { return Reflect.Get(t, "Gun") as Thing; } catch { return null; } }
+            return (t as Building_TurretGun)?.gun;
+        }
+
+        /// <summary>
+        /// compState: every declared field and property of each comp outside the Verse/RimWorld namespaces. Scalars as
+        /// FormatReflectVal prints them; collections as {count, items: first 32}.
+        /// </summary>
+        static Dictionary<string, object> CompState(ThingWithComps t)
+        {
+            var compState = new Dictionary<string, object>();
+            if (t.AllComps == null) return compState;
+            foreach (var c in t.AllComps)
+            {
+                var ct = c.GetType();
+                if (ct.Namespace == null || ct.Namespace.StartsWith("Verse") || ct.Namespace.StartsWith("RimWorld")) continue;
+                var fields = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var f in ct.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    try { fields[f.Name] = FormatCompVal(f.GetValue(c)); } catch { }
+                }
+                foreach (var prop in ct.GetProperties(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (prop.GetIndexParameters().Length > 0 || fields.ContainsKey(prop.Name)) continue;
+                    try { fields[prop.Name] = FormatCompVal(prop.GetValue(c)); } catch { }
+                }
+                compState[ct.Name] = fields;
+            }
+            return compState;
+        }
+
+        const int CompStateItems = 32;
+
+        /// <summary>A compState value: a collection (array, list, queue, set, dictionary) as {count, items}, anything else as FormatReflectVal.</summary>
+        static object FormatCompVal(object val)
+        {
+            if (val == null || val is string || !IsCollection(val, out int count)) return FormatReflectVal(val);
+            var items = new List<object>();
+            foreach (var item in (System.Collections.IEnumerable)val)
+            {
+                if (items.Count >= CompStateItems) break;
+                items.Add(FormatCompItem(item));
+            }
+            return new { count, items };
+        }
+
+        /// <summary>A collection item: what FormatReflectVal knows as it prints it, a key/value pair as {key, value}, else through the def_dump formatter one level deep (structs and plain objects as their public fields).</summary>
+        static object FormatCompItem(object item)
+        {
+            if (item == null) return null;
+            if (item is bool || item is int || item is long || item is float || item is double || item is string
+                || item is Vector2 || item is Vector3 || item is Thing || item is Verse.Def || item is Material) return FormatReflectVal(item);
+            var it = item.GetType();
+            if (it.IsGenericType && it.GetGenericTypeDefinition() == typeof(KeyValuePair<,>))
+                return new { key = FormatCompItem(it.GetProperty("Key").GetValue(item)), value = FormatCompItem(it.GetProperty("Value").GetValue(item)) };
+            return DefCommands.Dump(item, 1);
+        }
+
+        /// <summary>Whether the value is a sized collection (non-generic ICollection, ICollection&lt;T&gt; or IReadOnlyCollection&lt;T&gt;), and its count.</summary>
+        static bool IsCollection(object val, out int count)
+        {
+            count = 0;
+            if (val is System.Collections.ICollection c) { count = c.Count; return true; }
+            foreach (var i in val.GetType().GetInterfaces())
+            {
+                if (!i.IsGenericType) continue;
+                var g = i.GetGenericTypeDefinition();
+                if (g == typeof(ICollection<>) || g == typeof(IReadOnlyCollection<>))
+                {
+                    count = (int)i.GetProperty("Count").GetValue(val);
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static object FormatReflectVal(object val)
@@ -692,7 +751,7 @@ namespace RimTestHarness
             });
 
             // -------- queries
-            Register("query_things", "Find things. args: id | defName | class (type name substring), mapId, limit (50), deep (false)", a =>
+            Register("query_things", "Find things. args: id | defName | class (type name substring), mapId, limit (50), deep (false: true adds compState, collections as {count, items}, and a turret's gunCompState)", a =>
             {
                 int limit = a.Int("limit", 50);
                 bool deep = a.Bool("deep", false);
@@ -871,6 +930,7 @@ namespace RimTestHarness
 
             ModCommands.Register();
             DefCommands.RegisterAll();
+            ObjectCommands.RegisterAll();
             TurretCommands.RegisterAll();
             UiCommands.RegisterAll();
             EconomyCommands.RegisterAll();

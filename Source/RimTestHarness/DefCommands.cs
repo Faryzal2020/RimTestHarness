@@ -99,6 +99,16 @@ namespace RimTestHarness
             return name;
         }
 
+        /// <summary>
+        /// Any value through the def_dump formatter: objects as their public fields down to depth levels, collections as
+        /// lists (300-item cap), cycle markers. Unlike inside a dump, an empty collection is [] rather than left out.
+        /// </summary>
+        internal static object Dump(object v, int depth)
+        {
+            var r = Format(v, depth, new HashSet<object>(ReferenceEqualityComparer.Instance), out var omit);
+            return omit && v != null ? new List<object>() : r;
+        }
+
         static SortedDictionary<string, object> DumpFields(object obj, int depth, HashSet<object> visited)
         {
             // Ordinal key order, so dumps of the same content compare equal whatever order the backends declare fields in.
