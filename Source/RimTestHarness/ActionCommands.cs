@@ -100,24 +100,17 @@ namespace RimTestHarness
                 return new { id = p.thingIDNumber, held = true, cell = Commands.Cell(hold.Cell), untilTick = hold.Until, curJob = p.CurJobDef?.defName };
             });
 
-            Commands.Register("pawn_down", "Down a pawn without killing it, for a long time: releases any pawn_hold, then HealthUtility.DamageUntilDowned (the game's 'Damage until down' debug action) without bleeding wounds, then the game's Anesthetic hediff (sedated: consciousness at most 0.01), which keeps it down for at least 15000 ticks. args: id. Returns downed, dead, keptDownBy", a =>
+            Commands.Register("pawn_down", "Down a pawn without killing it, for good: releases any pawn_hold, then HealthUtility.DamageUntilDowned (the game's 'Damage until down' debug action) without bleeding wounds; the pawn is then kept down (the game's MakeUndowned is skipped for it). args: id. Returns downed, dead, keptDown", a =>
             {
                 var p = Commands.ReqPawn(a, "id");
                 if (p.Dead) throw new CommandException($"pawn {p.thingIDNumber} is dead");
                 bool released = PawnHold.Release(p);
                 HealthUtility.DamageUntilDowned(p, allowBleedingWounds: false);
-                // A pawn downed by pain shock stands up again as soon as natural healing takes its pain under the
-                // threshold (DamageUntilDowned stops at the first downing, so the pain can sit right at it; seen a few
-                // hundred ticks later). The anesthetic is a lasting cause: at severity 1 it is in its "sedated" stage
-                // (consciousness at most 0.01, so the pawn cannot be awake and stays downed) until its severity has
-                // fallen under 0.8 (-0.8 a day: 15000 ticks).
-                bool kept = false;
-                if (p.Downed && !p.Dead)
-                {
-                    p.health.AddHediff(HediffDefOf.Anesthetic);
-                    kept = true;
-                }
-                return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, keptDownBy = kept ? "Anesthetic" : null, health = p.health?.summaryHealth?.SummaryHealthPercent };
+                // DamageUntilDowned stops at the first downing; a pawn downed by pain shock with its pain right at the
+                // threshold stands up again as soon as natural healing takes the pain under it (seen a few hundred ticks
+                // later). Kept down, the pawn stays exactly as the downing left it (awake, in pain shock) but never gets up.
+                bool kept = p.Downed && !p.Dead && PawnKeptDown.Keep(p);
+                return new { id = p.thingIDNumber, downed = p.Downed, dead = p.Dead, releasedHold = released, keptDown = kept, health = p.health?.summaryHealth?.SummaryHealthPercent };
             });
 
             Commands.Register("set_roof", "Set or clear the roof of the cells within radius of a cell (RoofGrid.SetRoof; no collapse check, so a roof stays without support). args: x, z, radius (0: the cell only), roof (a RoofDef name, e.g. RoofRockThick, or none), mapId. Returns the cells changed, each with its roof read back", a =>
@@ -213,6 +206,35 @@ namespace RimTestHarness
     /// they call the base) and MentalStateHandler.TryStartMentalState return false for it. A postfix on
     /// TickManager.DoSingleTick releases holds that ran out or whose pawn is downed, dead or gone. Patched on first use.
     /// </summary>
+    /// <summary>
+    /// Pawns pawn_down keeps down: a prefix on the game's private <c>Pawn_HealthTracker.MakeUndowned</c> (the only way a
+    /// downed pawn gets up) skips it for them, so nothing else about the pawn changes. Patched on first use. A pawn is kept
+    /// down until it dies or the game ends; there is no command to let it up.
+    /// </summary>
+    public static class PawnKeptDown
+    {
+        static readonly HashSet<Pawn> kept = new HashSet<Pawn>();
+        static bool patched;
+
+        public static bool Keep(Pawn p)
+        {
+            EnsurePatched();
+            kept.RemoveWhere(x => x.Dead || x.Destroyed);
+            kept.Add(p);
+            return true;
+        }
+
+        static void EnsurePatched()
+        {
+            if (patched) return;
+            var target = AccessTools.Method(typeof(Pawn_HealthTracker), "MakeUndowned") ?? throw new CommandException("Pawn_HealthTracker.MakeUndowned not found");
+            HarnessMod.Harmony.Patch(target, prefix: new HarmonyMethod(typeof(PawnKeptDown), nameof(MakeUndownedPrefix)));
+            patched = true;
+        }
+
+        static bool MakeUndownedPrefix(Pawn ___pawn) => !kept.Contains(___pawn);
+    }
+
     public static class PawnHold
     {
         public sealed class Hold

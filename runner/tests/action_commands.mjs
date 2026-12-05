@@ -107,15 +107,15 @@ async function run(name) {
     const down = await call(port, 'pawn_down', { id: held.id });
     assert.equal(down.downed, true, JSON.stringify(down));
     assert.equal(down.dead, false, JSON.stringify(down));
-    assert.equal(down.keptDownBy, 'Anesthetic', JSON.stringify(down));
-    // pawn_down lasts: the downed pawn and DOWN_EXTRA more stay downed (and alive) for DOWN_TICKS ticks. Without the
-    // anesthetic about 1 pawn in 20 downed by pain shock stood up within a few hundred ticks.
+    assert.equal(down.keptDown, true, JSON.stringify(down));
+    // pawn_down lasts: the downed pawn and DOWN_EXTRA more stay downed (and alive) for DOWN_TICKS ticks. Before pawn_down
+    // kept its pawns down, about 1 pawn in 20 downed by pain shock stood up within a few hundred ticks.
     const downed = [held.id];
     for (let i = 0; i < DOWN_EXTRA; i++) {
       const c = await call(port, 'find_cell', { x: cell.x - 10 + (i % 4) * 2, z: cell.z + 4 + Math.floor(i / 4) * 2, radius: 20 });
       const p = await spawnHeld(port, c.x, c.z, 100);
       const d = await call(port, 'pawn_down', { id: p.id });
-      assert.deepEqual([d.downed, d.dead, d.keptDownBy], [true, false, 'Anesthetic'], JSON.stringify(d));
+      assert.deepEqual([d.downed, d.dead, d.keptDown], [true, false, true], JSON.stringify(d));
       downed.push(p.id);
     }
     await call(port, 'tick', { n: DOWN_TICKS });
