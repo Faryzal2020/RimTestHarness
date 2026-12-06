@@ -182,6 +182,10 @@ async function run(name) {
     }
     // ---- a turret fires at a held hostile 12 cells away (with a clear line): the launch event's target_id is the pawn's id, and the
     // burst throws flecks.
+    // The line east of the clear area is made clear first (a random quicktest map can have rock or water on every line
+    // 12 cells out; AMC docs/TODO.md 103): a 10x5 strip from 5 to 14 cells east, outside the 9x9 area, cleared of things
+    // and roofs and laid with Concrete (pawns kept). cellInSight then still checks the line it takes.
+    await call(port, 'clear_area', { x: cell.x + 5, z: cell.z - 2, w: 10, h: 5, terrain: 'Concrete' });
     const turret = await call(port, 'spawn_thing', { defName: TURRET, x: cell.x, z: cell.z, faction: 'player', power: true });
     await call(port, 'turret_ammo', { id: turret.id });
     await call(port, 'turret_fcs', { id: turret.id });
@@ -225,6 +229,10 @@ async function run(name) {
     let expected = amount * (bomb.buildingDamageFactor ?? 1);
     expected *= tdef.passability === 'Impassable' ? (bomb.buildingDamageFactorImpassable ?? 1) : (bomb.buildingDamageFactorPassable ?? 1);
     assert.ok(!bomb.scaleDamageToBuildingsBasedOnFlammability, 'Bomb does not scale by flammability (the expectation ignores it)');
+    // An empty magazine cannot cook off (AMC's CompTurretAmmoCookOff rolls only with rounds loaded): with rounds left
+    // after the burst, the Bomb hit could destroy the turret by a cook-off (AMC docs/TODO.md 54). This tests damage_thing.
+    const emptied = await call(port, 'turret_ammo', { id: turret.id, count: 0 });
+    assert.equal(emptied.ammo?.magCount, 0, `magazine emptied before the hit: ${JSON.stringify(emptied)}`);
     const dmg = await call(port, 'damage_thing', { id: turret.id, def: 'Bomb', amount: 50 });
     assert.equal(dmg.absorbed, false, JSON.stringify(dmg));
     assert.equal(dmg.destroyed, false, JSON.stringify(dmg));
