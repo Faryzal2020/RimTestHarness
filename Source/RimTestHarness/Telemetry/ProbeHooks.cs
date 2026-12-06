@@ -397,6 +397,19 @@ namespace RimTestHarness.Telemetry
                 var swap = AccessTools.Method(tModeSwap, "TrySwapMode");
                 if (swap != null) harmony.Patch(swap, prefix: new HarmonyMethod(typeof(ProbeHooks), nameof(Pre_ModeSwap)), postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(Post_ModeSwap)));
                 AppendLog(swap != null ? "; AMC CompTurretModeSwap.TrySwapMode patched" : "; AMC TrySwapMode not found");
+                // cookoff_chance events: the turret comp's PostPostApplyDamage names the turret, its properties'
+                // GetCookOffChance gives the chance it computed for the hit.
+                var tCook = Reflect.T("AbsolutelyMoreCannons.CompTurretAmmoCookOff");
+                var tCookProps = Reflect.T("AbsolutelyMoreCannons.CompProperties_TurretAmmoCookOff");
+                var post = tCook == null ? null : AccessTools.Method(tCook, "PostPostApplyDamage");
+                var chance = tCookProps == null ? null : AccessTools.Method(tCookProps, "GetCookOffChance");
+                if (post != null && chance != null)
+                {
+                    harmony.Patch(post, prefix: new HarmonyMethod(typeof(ProbeHooks), nameof(Pre_CookOffDamage)), postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(Post_CookOffDamage)));
+                    harmony.Patch(chance, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(Post_GetCookOffChance)));
+                    AppendLog("; AMC cook-off chance patched");
+                }
+                else AppendLog("; AMC cook-off chance not found");
             }
             catch (Exception ex)
             {
@@ -434,6 +447,44 @@ namespace RimTestHarness.Telemetry
                 if (replacement != null) lastTurret.Remove(swapOldId);
             }
             catch (Exception ex) { Note("mode_swap hook error: " + ex.Message); }
+        }
+
+        // ------------------------------------------------------------ AMC cook-off chance (either probe)
+
+        [ThreadStatic] static int cookTurretId;
+        [ThreadStatic] static int cookDepth;
+        public static void Pre_CookOffDamage(object __instance)
+        {
+            cookDepth++;
+            try { cookTurretId = ((ThingComp)__instance).parent?.thingIDNumber ?? -1; } catch { cookTurretId = -1; }
+        }
+        public static void Post_CookOffDamage()
+        {
+            if (--cookDepth <= 0) { cookDepth = 0; cookTurretId = -1; }
+        }
+
+        /// <summary>
+        /// cookoff_chance event, one per call of AMC's CompProperties_TurretAmmoCookOff.GetCookOffChance while a run is open:
+        /// id = the turret whose comp asked (from its PostPostApplyDamage; -1 when the method was called from elsewhere),
+        /// other_id = the hit's instigator, f1 = the chance returned, f2 = the hit's DamageInfo.ArmorPenetrationInt, detail =
+        /// damageDef|amount=|dealt=|ammo=|hp=|lethal= (the method's own arguments).
+        /// </summary>
+        public static void Post_GetCookOffChance(DamageInfo dinfo, float totalDamageDealt, float ammoRatio, float hpPercent, bool isLethal, float __result)
+        {
+            if (!TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                store.PushEvent(new Evt
+                {
+                    tick = Tick, type = EvType.cookoff_chance, id = cookDepth > 0 ? cookTurretId : -1, otherId = dinfo.Instigator?.thingIDNumber ?? -1,
+                    f1 = __result, f2 = dinfo.ArmorPenetrationInt,
+                    detail = (dinfo.Def?.defName ?? "null") + "|amount=" + dinfo.Amount.ToString("0.###", inv) + "|dealt=" + totalDamageDealt.ToString("0.###", inv)
+                        + "|ammo=" + ammoRatio.ToString("0.###", inv) + "|hp=" + hpPercent.ToString("0.###", inv) + "|lethal=" + (isLethal ? "true" : "false"),
+                });
+            }
+            catch (Exception ex) { Note("cookoff_chance hook error: " + ex.Message); }
         }
 
         public static void Note(string text)

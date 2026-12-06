@@ -54,7 +54,7 @@ namespace RimTestHarness.Telemetry
         public int targetId, tx, tz, warmup, cooldown, mag, flags; // flags: 1 warming up, 2 cooling down, 4 has target, 8 reloading
     }
 
-    public enum EvType : byte { launch, impact, destroy, burst_begin, burst_complete, target_change, reload, mode_swap, note, fleck, damage }
+    public enum EvType : byte { launch, impact, destroy, burst_begin, burst_complete, target_change, reload, mode_swap, note, fleck, damage, cookoff_chance }
 
     public struct Evt
     {
