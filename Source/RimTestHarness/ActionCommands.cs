@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using UnityEngine;
 using RimWorld;
 using Verse;
 using Verse.AI;
@@ -214,21 +215,68 @@ namespace RimTestHarness
                 return new { id = p.thingIDNumber, isPrisoner = p.IsPrisoner, isSlave = p.IsSlave, hostFaction = p.HostFaction?.Name, hostileToPlayer = p.HostileTo(Faction.OfPlayer) };
             });
 
-            Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell (Projectile.Launch, hit flags All). Only for classes built on Verse.Projectile (every AMC kernel projectile); Combat Extended's ProjectileCE is refused. args: def, x, z, tx, tz, launcherId (none), mapId. Returns the projectile's id", a =>
+            Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell or at a thing, as its class flies. Verse.Projectile classes (vanilla, AMC kernel): Projectile.Launch(launcher, cell centre, target, target, hit flags All). Combat Extended's ProjectileCE: ProjectileCE.Launch(launcher, cell centre, shot angle, shot rotation, height, def speed) with the angle and rotation the projectile's own trajectory worker gives (ShotAngle, ShotRotation) from (cell centre, height) to (target position, targetHeight), and intendedTarget set to the target. args: def, x, z, tx/tz or targetId, launcherId (none), height (CE: 1), targetHeight (CE: 0), mapId. Returns the projectile's id", a =>
             {
                 var map = Commands.MapArg(a);
                 var defName = a.Req("def");
                 var def = DefDatabase<ThingDef>.GetNamedSilentFail(defName) ?? throw new CommandException("no ThingDef " + defName);
-                if (def.thingClass == null || !typeof(Projectile).IsAssignableFrom(def.thingClass))
-                    throw new CommandException($"{def.defName} is a {def.thingClass?.FullName ?? "null class"}, not built on Verse.Projectile (Combat Extended's projectiles are not); launch it through its own launcher");
+                var cls = def.thingClass;
+                bool ce = cls != null && IsCeProjectile(cls);
+                if (cls == null || (!typeof(Projectile).IsAssignableFrom(cls) && !ce))
+                    throw new CommandException($"{def.defName} is a {cls?.FullName ?? "null class"}, neither a Verse.Projectile nor a Combat Extended ProjectileCE");
                 var from = Commands.CellArg(a, map);
-                var to = Commands.CellArg(a, map, "tx", "tz");
+                Thing targetThing = a.Has("targetId") ? Commands.ReqThing(a, "targetId") : null;
+                var to = targetThing != null ? targetThing.Position : Commands.CellArg(a, map, "tx", "tz");
                 Thing launcher = a.Has("launcherId") ? Commands.ReqThing(a, "launcherId") : null;
-                var proj = (Projectile)GenSpawn.Spawn(ThingMaker.MakeThing(def), from, map);
-                var target = new LocalTargetInfo(to);
-                proj.Launch(launcher, from.ToVector3Shifted(), target, target, ProjectileHitFlags.All, false, null, null);
-                return new { id = proj.thingIDNumber, def = def.defName, @class = proj.GetType().FullName, from = Commands.Cell(from), to = Commands.Cell(to), launcherId = launcher?.thingIDNumber ?? -1 };
+                var target = targetThing != null ? new LocalTargetInfo(targetThing) : new LocalTargetInfo(to);
+                var thing = GenSpawn.Spawn(ThingMaker.MakeThing(def), from, map);
+                object angle = null, rotation = null;
+                if (!ce)
+                {
+                    ((Projectile)thing).Launch(launcher, from.ToVector3Shifted(), target, target, ProjectileHitFlags.All, false, null, null);
+                }
+                else
+                {
+                    float height = a.Float("height", 1f), targetHeight = a.Float("targetHeight", 0f);
+                    var o = new Vector2(from.x + 0.5f, from.z + 0.5f);
+                    var tp = targetThing != null ? targetThing.DrawPos : to.ToVector3Shifted();
+                    var src = new Vector3(o.x, height, o.y);
+                    var dst = new Vector3(tp.x, targetHeight, tp.z);
+                    var t = thing.GetType();
+                    var worker = AccessTools.Property(t, "TrajectoryWorker")?.GetValue(thing) ?? throw new CommandException("ProjectileCE has no TrajectoryWorker");
+                    var wt = worker.GetType();
+                    float shotAngle = (float)AccessTools.Method(wt, "ShotAngle").Invoke(worker, new object[] { def.projectile, src, dst, null });
+                    float shotRotation = (float)AccessTools.Method(wt, "ShotRotation").Invoke(worker, new object[] { def.projectile, src, dst });
+                    AccessTools.Field(t, "intendedTarget").SetValue(thing, target);
+                    var launch = AccessTools.Method(t, "Launch", new[] { typeof(Thing), typeof(Vector2), typeof(float), typeof(float), typeof(float), typeof(float), typeof(Thing), typeof(float) })
+                        ?? throw new CommandException("ProjectileCE has no 8-argument Launch");
+                    launch.Invoke(thing, new object[] { launcher, o, shotAngle, shotRotation, height, -1f, null, -1f });
+                    angle = shotAngle; rotation = shotRotation;
+                }
+                return new { id = thing.thingIDNumber, def = def.defName, @class = thing.GetType().FullName, from = Commands.Cell(from), to = Commands.Cell(to), targetId = targetThing?.thingIDNumber ?? -1, launcherId = launcher?.thingIDNumber ?? -1, shotAngle = angle, shotRotation = rotation };
             });
+
+            Commands.Register("pawn_apparel", "Strips a pawn's worn apparel and/or dresses it. args: id, strip (false: destroys every worn apparel), wear (list of apparel ThingDef names, made of their default stuff and worn with Pawn_ApparelTracker.Wear, replacing what covers the same layers). Returns {id, worn: [defs]}", a =>
+            {
+                var pawn = Commands.ReqThing(a) as Pawn ?? throw new CommandException("not a pawn");
+                if (pawn.apparel == null) throw new CommandException($"{pawn.def.defName} wears no apparel");
+                if (a.Bool("strip", false))
+                    foreach (var ap in pawn.apparel.WornApparel.ToList()) { pawn.apparel.Remove(ap); ap.Destroy(); }
+                foreach (var name in a.StrList("wear") ?? new string[0])
+                {
+                    var d = DefDatabase<ThingDef>.GetNamedSilentFail(name);
+                    if (d == null || !d.IsApparel) throw new CommandException($"no apparel ThingDef {name}");
+                    var ap = (Apparel)ThingMaker.MakeThing(d, d.MadeFromStuff ? GenStuff.DefaultStuffFor(d) : null);
+                    pawn.apparel.Wear(ap, true);
+                }
+                return new { id = pawn.thingIDNumber, worn = pawn.apparel.WornApparel.Select(x => x.def.defName).ToList() };
+            });
+        }
+
+        static bool IsCeProjectile(Type t)
+        {
+            for (var b = t; b != null; b = b.BaseType) if (b.FullName == "CombatExtended.ProjectileCE") return true;
+            return false;
         }
 
         /// <summary>
