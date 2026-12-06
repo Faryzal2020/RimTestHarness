@@ -339,6 +339,64 @@ namespace RimTestHarness
             return val.ToString();
         }
 
+        // ------------------------------------------------------------------ pause on arrival
+
+        // Set by new_quicktest_game / load_save (pause, default true): the next game to arrive is paused in every frame
+        // from the one its TickManager exists in (a loaded game's TickManager is replaced while loading, so each frame) up
+        // to the first frame it is Playing with no long event. MainThread.Pump calls this before any job, and Root.Update
+        // (whose postfix Pump is) runs before Root_Play.Update ticks the game, so the game never ticks before that frame
+        // and the first status that sees it playable sees it paused.
+        static bool arrivalPausePending;
+        static System.WeakReference<Game> arrivalPauseOldGame;
+        static readonly HarmonyLib.AccessTools.FieldRef<TickManager, TimeSpeed> curTimeSpeedRef = HarmonyLib.AccessTools.FieldRefAccess<TickManager, TimeSpeed>("curTimeSpeed");
+
+        static void RequestArrivalPause(bool pause)
+        {
+            arrivalPausePending = pause;
+            arrivalPauseOldGame = pause && Current.Game != null ? new System.WeakReference<Game>(Current.Game) : null;
+        }
+
+        public static void ArrivalPauseUpdate()
+        {
+            if (!arrivalPausePending) return;
+            try
+            {
+                var game = Current.Game;
+                var tm = game?.tickManager;
+                if (tm == null) return;
+                if (arrivalPauseOldGame != null && arrivalPauseOldGame.TryGetTarget(out var old) && ReferenceEquals(old, game)) return;
+                // The field, not Pause(): TickManager.Pause/CurTimeSpeed do nothing while Game.PlayerHasControl is false,
+                // which it is while the game loads (seen: the game ran on at Normal after Pause()). prePauseTimeSpeed is
+                // set as TogglePaused sets it, so an unpause returns to the speed the game had.
+                var speed = curTimeSpeedRef(tm);
+                if (speed != TimeSpeed.Paused) { tm.prePauseTimeSpeed = speed; curTimeSpeedRef(tm) = TimeSpeed.Paused; }
+                if (Current.ProgramState == ProgramState.Playing && !LongEventHandler.AnyEventNowOrWaiting)
+                {
+                    arrivalPausePending = false;
+                    arrivalPauseOldGame = null;
+                }
+            }
+            catch
+            {
+                arrivalPausePending = false;
+                arrivalPauseOldGame = null;
+                throw;
+            }
+        }
+
+        // status.backend: the lookup misses without CE and then scans every loaded type (31 ms a call), so the name is kept
+        // once it can no longer change: once a backend type resolved, or once play data has loaded (AMC's payload loads
+        // with the mod assemblies, before that).
+        static string cachedBackendName;
+
+        static string BackendNameCached()
+        {
+            if (cachedBackendName != null) return cachedBackendName;
+            var name = TurretCommands.BackendName();
+            if (name != "none" || PlayDataLoader.Loaded) cachedBackendName = name;
+            return name;
+        }
+
         // ------------------------------------------------------------------ registration
 
         public static void RegisterAll()
@@ -376,7 +434,7 @@ namespace RimTestHarness
                     saveDataFolder = GenFilePaths.SaveDataFolderPath,
                     logPath = SafeLogPath(),
                     port = HarnessMod.Port,
-                    backend = TurretCommands.BackendName(),
+                    backend = BackendNameCached(),
                     ceProbe = Telemetry.CeProbe.Available,
                     ceProbeLog = Telemetry.CeProbe.InstallLog,
                     probe = Telemetry.ProbeHooks.ProbeName,
@@ -406,7 +464,7 @@ namespace RimTestHarness
                 return new { name, file, bytes = fi.Length, ticksGame = Find.TickManager.TicksGame, newErrors = LogCapture.Errors - errorsBefore };
             });
 
-            Register("load_save", "Load <savedatafolder>/Saves/<name>.rws. args: name. Poll status until programState=Playing.", a =>
+            Register("load_save", "Load <savedatafolder>/Saves/<name>.rws. args: name, pause (true: the harness pauses the game in the frame it becomes playable). Poll status until programState=Playing.", a =>
             {
                 var name = a.Req("name");
                 var file = GenFilePaths.FilePathForSavedGame(name);
@@ -416,13 +474,18 @@ namespace RimTestHarness
                     var have = System.IO.Directory.Exists(dir) ? System.IO.Directory.GetFiles(dir, "*.rws").Select(System.IO.Path.GetFileNameWithoutExtension) : Enumerable.Empty<string>();
                     throw new CommandException($"save not found: {file}. Saves here: {string.Join(", ", have)}");
                 }
+                bool pause = a.Bool("pause", true);
+                RequestArrivalPause(pause);
                 GameDataSaveLoader.LoadGame(name);
-                return new { queued = true, file };
+                return new { queued = true, file, pause };
             });
 
-            Register("new_quicktest_game", "Generate a fresh quicktest game (Root_Play.SetupForQuickTestPlay path). Poll status until Playing.", a =>
+            Register("new_quicktest_game", "Generate a fresh quicktest game (Root_Play.SetupForQuickTestPlay path). args: pause (true: the harness pauses the game in the frame it becomes playable). Poll status until Playing.", a =>
             {
                 if (!PlayDataLoader.Loaded) throw new CommandException("play data not loaded yet");
+                bool pause = a.Bool("pause", true);
+                // Recorded before the old game is disposed, so the old game is never taken for the new one.
+                RequestArrivalPause(pause);
                 LongEventHandler.ClearQueuedEvents();
                 Current.Game?.Dispose();
                 // Mirrors GameDataSaveLoader.LoadGame: pre-load action, then load the Play scene. Root_Play.Start sees
@@ -432,7 +495,7 @@ namespace RimTestHarness
                 // component exists (NullReferenceException in ApplyPositionToGameObject, observed on every Play->Play rebuild
                 // through this command). SetupForQuickTestPlay sets Entry itself, just later (decompiled Root_Play.cs:87).
                 LongEventHandler.QueueLongEvent(() => { Verse.Profile.MemoryUtility.ClearAllMapsAndWorld(); Current.Game = null; Current.ProgramState = ProgramState.Entry; }, "Play", "GeneratingMap", doAsynchronously: true, null);
-                return new { queued = true };
+                return new { queued = true, pause };
             });
 
             Register("main_menu", "Return to the main menu (GenScene.GoToMainMenu).", a => { GenScene.GoToMainMenu(); return new { queued = true }; });
@@ -700,7 +763,7 @@ namespace RimTestHarness
                 return new { id = t.thingIDNumber, powerOn = comp.PowerOn, connectedToNet = comp.PowerNet != null };
             });
 
-            Register("spawn_pawn", "Generate and spawn a pawn. args: kindDef (Colonist), faction (player|hostile|none|defName), x, z", a =>
+            Register("spawn_pawn", "Generate and spawn a pawn. args: kindDef (Colonist), faction (player|hostile|none|defName), x, z, nearest (true), radius (12), seed (an integer: the pawn is generated under Rand.PushState(seed), always new and without relations, so a seed gives the same pawn every time)", a =>
             {
                 var map = MapArg(a);
                 var kindName = a.Str("kindDef", "Colonist");
@@ -709,7 +772,17 @@ namespace RimTestHarness
                 var cell = CellArg(a, map);
                 if (a.Bool("nearest", true) && !cell.Standable(map)) cell = CellFinder.StandableCellNear(cell, map, a.Float("radius", 12f));
                 if (!cell.IsValid) throw new CommandException("no standable cell near the requested position");
-                var pawn = PawnGenerator.GeneratePawn(kind, faction);
+                Pawn pawn;
+                if (a.Has("seed"))
+                {
+                    // Seeded: also never a redressed world pawn, no relations generated, and no name counted as used, since
+                    // all three draw on the pawns already in the world, which differ from one call to the next (a name
+                    // already used is drawn again, which shifts every random draw after it).
+                    var request = new PawnGenerationRequest(kind, faction, forceGenerateNewPawn: true, canGeneratePawnRelations: false);
+                    int seed = a.Int("seed", 0);
+                    pawn = SeededPawnGeneration.Generate(request, seed);
+                }
+                else pawn = PawnGenerator.GeneratePawn(kind, faction);
                 GenSpawn.Spawn(pawn, cell, map, WipeMode.Vanish);
                 return ThingSummary(pawn);
             });
@@ -1062,5 +1135,50 @@ namespace RimTestHarness
         static bool? SafeWindowsForcePause() { try { return Find.WindowStack?.WindowsForcePause; } catch { return null; } }
         static List<string> SafeWindowTypes() { try { return Find.WindowStack?.Windows.Select(w => w.GetType().Name).ToList(); } catch { return null; } }
         static string SafeLogPath() { try { return Application.consoleLogPath; } catch { return null; } }
+    }
+
+    /// <summary>
+    /// spawn_pawn with a seed: generates under Rand.PushState(seed) with the game's name-use checks answering "not used"
+    /// (prefixes on Verse.NameUseChecker, installed on first use and active only during such a generation), so that two
+    /// pawns of one seed draw the same random numbers and come out the same. They may then share a name.
+    /// </summary>
+    static class SeededPawnGeneration
+    {
+        static bool installed;
+        static bool active;
+
+        public static Pawn Generate(PawnGenerationRequest request, int seed)
+        {
+            Install();
+            Rand.PushState(seed);
+            active = true;
+            try { return PawnGenerator.GeneratePawn(request); }
+            finally { active = false; Rand.PopState(); }
+        }
+
+        static void Install()
+        {
+            if (installed) return;
+            var h = HarnessMod.Harmony;
+            var t = typeof(NameUseChecker);
+            h.Patch(HarmonyLib.AccessTools.PropertyGetter(t, nameof(NameUseChecker.AllPawnsNamesEverUsed)), prefix: new HarmonyLib.HarmonyMethod(typeof(SeededPawnGeneration), nameof(NoNames)));
+            foreach (var m in new[] { nameof(NameUseChecker.NameWordIsUsed), nameof(NameUseChecker.NameSingleIsUsed), nameof(NameUseChecker.XenotypeNameIsUsed) })
+                h.Patch(HarmonyLib.AccessTools.Method(t, m), prefix: new HarmonyLib.HarmonyMethod(typeof(SeededPawnGeneration), nameof(NotUsed)));
+            installed = true;
+        }
+
+        static bool NoNames(ref IEnumerable<Name> __result)
+        {
+            if (!active) return true;
+            __result = Enumerable.Empty<Name>();
+            return false;
+        }
+
+        static bool NotUsed(ref bool __result)
+        {
+            if (!active) return true;
+            __result = false;
+            return false;
+        }
     }
 }

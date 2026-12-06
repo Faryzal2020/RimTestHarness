@@ -74,6 +74,10 @@ namespace RimTestHarness
                     try { Prefs.RunInBackground = true; UnityEngine.Application.runInBackground = true; } catch { }
                 }
                 FrameCount++;
+                // Before any job: a game new_quicktest_game or load_save asked to pause is paused before a command of
+                // this frame can see it, and before Root_Play.Update ticks it.
+                try { Commands.ArrivalPauseUpdate(); }
+                catch (Exception ex) { Log.Error("[RimTestHarness] arrival pause failed: " + ex); }
 
                 while (queue.TryDequeue(out var job))
                 {

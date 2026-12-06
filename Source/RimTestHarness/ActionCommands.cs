@@ -9,8 +9,8 @@ using Verse.AI;
 namespace RimTestHarness
 {
     /// <summary>
-    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, set_roof, set_guest_status,
-    /// launch_projectile.
+    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, set_roof, clear_area,
+    /// set_guest_status, launch_projectile.
     /// The Harmony patches they need (the damage watch, the hold) are installed on first use, so a run that never calls
     /// them carries none of them.
     /// </summary>
@@ -134,7 +134,63 @@ namespace RimTestHarness
                 return new { count = cells.Count, cells };
             });
 
-            Commands.Register("set_guest_status", "Make a pawn a prisoner, guest or slave of a faction, or none of these (Pawn_GuestTracker.SetGuestStatus). args: id, status (Prisoner, Guest, Slave or none), faction (player, or a faction def name or name; not used for none). Returns isPrisoner, isSlave, hostFaction, hostileToPlayer", a =>
+            Commands.Register("clear_area", "Clear a rectangle for a test range: removes roofs, destroys every thing that is not a pawn (pawns too unless keepPawns), removes fog and, with terrain, sets that terrain on every cell. args: x, z (the south-west cell), w, h, terrain (a TerrainDef name), keepPawns (true), mapId. Returns cells, thingsDestroyed, roofsRemoved, terrainSet", a =>
+            {
+                var map = Commands.MapArg(a);
+                int x0 = a.ReqInt("x"), z0 = a.ReqInt("z"), w = a.ReqInt("w"), h = a.ReqInt("h");
+                if (w < 1 || h < 1) throw new CommandException("w and h must be at least 1");
+                TerrainDef terrain = null;
+                var terrainName = a.Str("terrain");
+                if (terrainName != null)
+                    terrain = DefDatabase<TerrainDef>.GetNamedSilentFail(terrainName) ?? throw new CommandException("no TerrainDef " + terrainName);
+                bool keepPawns = a.Bool("keepPawns", true);
+                // Every cell is checked before anything changes; cells run row by row from the south-west corner.
+                var cells = new List<IntVec3>(w * h);
+                for (int z = z0; z < z0 + h; z++)
+                    for (int x = x0; x < x0 + w; x++)
+                    {
+                        var c = new IntVec3(x, 0, z);
+                        if (!c.InBounds(map)) throw new CommandException($"cell ({x}, {z}) is outside map {map.uniqueID} ({map.Size.x}x{map.Size.z})");
+                        cells.Add(c);
+                    }
+                // Roofs first, so a support destroyed below leaves no roof to collapse.
+                int roofs = 0;
+                foreach (var c in cells)
+                {
+                    if (map.roofGrid.RoofAt(c) == null) continue;
+                    map.roofGrid.SetRoof(c, null);
+                    roofs++;
+                }
+                // A thing on several cells is destroyed once, even if it reaches outside the rectangle. A def that cannot
+                // be destroyed (def.destroyable false) is left where it is.
+                var doomed = new HashSet<Thing>();
+                foreach (var c in cells)
+                {
+                    var list = c.GetThingList(map);
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var t = list[i];
+                        if (t is Pawn && keepPawns) continue;
+                        if (t.def.destroyable) doomed.Add(t);
+                    }
+                }
+                int destroyed = 0;
+                foreach (var t in doomed)
+                {
+                    if (t.Destroyed) continue;
+                    t.Destroy(DestroyMode.Vanish);
+                    destroyed++;
+                }
+                int terrainSet = 0;
+                foreach (var c in cells)
+                {
+                    if (map.fogGrid.IsFogged(c)) map.fogGrid.Unfog(c);
+                    if (terrain != null) { map.terrainGrid.SetTerrain(c, terrain); terrainSet++; }
+                }
+                return new { cells = cells.Count, thingsDestroyed = destroyed, roofsRemoved = roofs, terrainSet };
+            });
+
+            Commands.Register("set_guest_status","Make a pawn a prisoner, guest or slave of a faction, or none of these (Pawn_GuestTracker.SetGuestStatus). args: id, status (Prisoner, Guest, Slave or none), faction (player, or a faction def name or name; not used for none). Returns isPrisoner, isSlave, hostFaction, hostileToPlayer", a =>
             {
                 var p = Commands.ReqPawn(a, "id");
                 if (p.guest == null) throw new CommandException($"pawn {p.thingIDNumber} has no guest tracker");
