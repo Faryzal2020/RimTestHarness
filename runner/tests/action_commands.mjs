@@ -3,7 +3,7 @@ import { launch, call, quit, MODS, runDir } from './lib.mjs';
 
 // Acting tools, in both AMC backends: pawn_hold (a held hostile stays on its cell through an ordered job and stays a
 // valid target), pawn_down, launch events naming their target (target_id), fleck events, launch_projectile (kernel
-// projectiles in Standalone mode, refused for Combat Extended's own class), damage_thing, ignite_thing, set_roof and
+// projectiles in Standalone mode, Combat Extended's own class in CE mode), damage_thing, ignite_thing, set_roof and
 // set_guest_status.
 // Optional argument: standalone | ce (default: both, one game after the other).
 const MODES = {
@@ -15,7 +15,8 @@ const TARGET_KIND = 'Drifter';
 // pawn_down's lasting check: this many more downed pawns, watched this long.
 const DOWN_EXTRA = 11;
 const DOWN_TICKS = 2000;
-// Projectiles launch_projectile must launch in Standalone mode (kernel classes); in CE mode both are ProjectileCE.
+// Projectiles launch_projectile must launch and land near their cell in both modes (kernel classes without CE;
+// ProjectileCE with CE).
 const PROJECTILES = ['Bullet_20x138mm_AP', 'Airburst_Fragment'];
 
 async function raw(port, cmd, args) {
@@ -157,27 +158,25 @@ async function run(name) {
     await call(port, 'telemetry_stop').catch(() => {});
     await call(port, 'telemetry_start', { runId: `action_commands_${name}_${Date.now()}` });
 
-    // ---- launch_projectile: a kernel projectile flies to a cell 10 away and impacts near it (Standalone); CE's own
-    // projectile class is refused.
+    // ---- launch_projectile: a projectile flies to a cell 10 away and impacts near it: a kernel projectile within 2
+    // cells (Standalone); Combat Extended's own ProjectileCE (launched since 2026-12-06 through its own Launch and flat
+    // solution) within 4.5 cells, its last step of flight may overshoot the cell (CE mode).
     // Across the clear area found above (the turret is spawned there afterwards): the flight is clear of buildings.
     const from = { x: cell.x - 4, z: cell.z };
     const to = { x: cell.x + 6, z: cell.z };
     const launched = {};
     for (const def of PROJECTILES) {
       const r = await raw(port, 'launch_projectile', { def, x: from.x, z: from.z, tx: to.x, tz: to.z });
-      if (name === 'ce') {
-        assert.equal(r.ok, false, `${def} in CE mode: ${JSON.stringify(r)}`);
-        assert.match(r.error, /Verse\.Projectile/);
-        continue;
-      }
       assert.equal(r.ok, true, `${def}: ${JSON.stringify(r)}`);
+      if (name === 'ce') assert.match(r.result.class, /^(CombatExtended|AbsolutelyMoreCannons)\./, `${def} in CE mode: ${JSON.stringify(r.result)}`);
       const projId = r.result.id;
       const impact = await tickUntil(port, 600, 15, async () => {
         const ev = await call(port, 'events', { type: 'impact', id: projId });
         return ev.events[0];
       }, `impact of ${def}`);
       const at = { x: impact.x, z: impact.z };
-      assert.ok(dist(at, { x: to.x + 0.5, z: to.z + 0.5 }) <= 2, `${def} impact near (${to.x}, ${to.z}): ${JSON.stringify(impact)}`);
+      const near = name === 'ce' ? 4.5 : 2;
+      assert.ok(dist(at, { x: to.x + 0.5, z: to.z + 0.5 }) <= near, `${def} impact within ${near} of (${to.x}, ${to.z}): ${JSON.stringify(impact)}`);
       launched[def] = `${at.x.toFixed(1)},${at.z.toFixed(1)}`;
     }
     // ---- a turret fires at a held hostile 12 cells away (with a clear line): the launch event's target_id is the pawn's id, and the
