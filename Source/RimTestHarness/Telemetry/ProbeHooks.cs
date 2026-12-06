@@ -64,7 +64,7 @@ namespace RimTestHarness.Telemetry
         /// <summary>Install log of the probe in use, or of both when neither is.</summary>
         public static string ProbeLog => CeProbe.Available ? CeProbe.InstallLog : VanillaProbe.Available ? VanillaProbe.FullLog : CeProbe.InstallLog + "; " + VanillaProbe.InstallLog;
 
-        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; flecksThisRun = 0; VanillaProbe.ResetPerRunState(); }
+        public static void ResetPerRunState() { lastTurret.Clear(); launched.Clear(); projTickErrorNoted = turretTickErrorNoted = false; flecksThisRun = 0; damageThisRun = 0; VanillaProbe.ResetPerRunState(); }
 
         internal static void Patch(Harmony h, System.Reflection.MethodInfo target, string probe, string prefix = null, string postfix = null)
         {
@@ -304,6 +304,76 @@ namespace RimTestHarness.Telemetry
                 store.PushEvent(new Evt { tick = Tick, type = EvType.fleck, id = -1, otherId = -1, x = p.x, y = p.y, z = p.z, f1 = fleckData.scale, detail = fleckData.def?.defName });
             }
             catch (Exception ex) { Note("fleck hook error: " + ex.Message); }
+        }
+
+        // ------------------------------------------------------------ damage hook (either probe)
+
+        /// <summary>At most this many damage events per run.</summary>
+        public const int DamageCap = 5000;
+        static int damageThisRun;
+
+        /// <summary>What Pre_TakeDamage saw on entry, handed to Post_TakeDamage (Harmony __state: one per call, so nested
+        /// calls, such as the worn apparel's own TakeDamage inside the armour step, keep theirs apart).</summary>
+        public struct DamageEntry
+        {
+            public bool Watch, WasDowned, WasDead;
+            public float Amount;
+        }
+
+        /// <summary>
+        /// Patches Verse.Thing.TakeDamage(DamageInfo) (not virtual: every damage to any thing goes through it, from vanilla
+        /// and kernel bullets, Combat Extended's projectiles, explosions, melee, damage_thing) with
+        /// <see cref="Pre_TakeDamage"/> / <see cref="Post_TakeDamage"/>. Called by both probes' TryInstall; throws like
+        /// <see cref="Patch"/> when the method is missing.
+        /// </summary>
+        internal static void PatchDamage(Harmony h, string probe)
+            => Patch(h, AccessTools.Method(typeof(Thing), nameof(Thing.TakeDamage), new[] { typeof(DamageInfo) }), probe, prefix: nameof(Pre_TakeDamage), postfix: nameof(Post_TakeDamage));
+
+        public static void Pre_TakeDamage(Thing __instance, DamageInfo dinfo, out DamageEntry __state)
+        {
+            __state = default;
+            if (!TelemetryStore.Active || __instance == null || __instance.Destroyed || dinfo.Amount == 0f) return;
+            __state.Watch = true;
+            __state.Amount = dinfo.Amount;
+            if (__instance is Pawn p) { __state.WasDowned = p.Downed; __state.WasDead = p.Dead; }
+        }
+
+        /// <summary>
+        /// damage event, one per Thing.TakeDamage call on a thing not destroyed, with a non-zero amount, while a run is
+        /// open: id = the thing, other_id = the instigator (-1 none), xz = its position, f1 = DamageResult.totalDamageDealt
+        /// (dealt after armour; 0 when a shield or comp absorbed the hit), f2 = the armour penetration the hit carried,
+        /// detail = damageDef|victim=thingDef|before=amount on entry|outcome=deflected, halved, full or null|downed=|killed=|destroyed=.
+        /// outcome (pawns, without Combat Extended only): the vanilla armour step's DamageResult flags, deflected, else
+        /// diminished (halved), else full. With CE its armour step is CE's and has no such three-way result: null, as for a
+        /// thing that is not a pawn. downed/killed: whether this call downed or killed the pawn (null for a thing that is
+        /// not a pawn); destroyed: whether the thing is destroyed after it. Capped at <see cref="DamageCap"/> per run.
+        /// </summary>
+        public static void Post_TakeDamage(Thing __instance, DamageInfo dinfo, DamageWorker.DamageResult __result, DamageEntry __state)
+        {
+            if (!__state.Watch || !TelemetryStore.Active) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                if (damageThisRun >= DamageCap) return;
+                if (++damageThisRun == DamageCap) Note("damage cap reached: no more damage events this run");
+                var pawn = __instance as Pawn;
+                string outcome = "null", downed = "null", killed = "null";
+                if (pawn != null)
+                {
+                    if (!CeProbe.Available && __result != null) outcome = __result.deflected ? "deflected" : __result.diminished ? "halved" : "full";
+                    killed = (!__state.WasDead && pawn.Dead) ? "true" : "false";
+                    downed = (!__state.WasDowned && pawn.Downed && !pawn.Dead) ? "true" : "false";
+                }
+                var pos = __instance.PositionHeld;
+                store.PushEvent(new Evt
+                {
+                    tick = Tick, type = EvType.damage, id = __instance.thingIDNumber, otherId = dinfo.Instigator?.thingIDNumber ?? -1,
+                    x = pos.x, z = pos.z, f1 = __result?.totalDamageDealt ?? 0f, f2 = dinfo.ArmorPenetrationInt,
+                    detail = (dinfo.Def?.defName ?? "null") + "|victim=" + (__instance.def?.defName ?? "null") + "|before=" + __state.Amount.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)
+                        + "|outcome=" + outcome + "|downed=" + downed + "|killed=" + killed + "|destroyed=" + (__instance.Destroyed ? "true" : "false"),
+                });
+            }
+            catch (Exception ex) { Note("damage hook error: " + ex.Message); }
         }
 
         // ------------------------------------------------------------ AMC mode swap (either probe)

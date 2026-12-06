@@ -20,6 +20,7 @@ namespace RimTestHarness.Telemetry
     ///   Building_TurretGunCE.Tick() / BeginBurst() / BurstComplete()                 Building_TurretGunCE.cs:398,633,674
     ///   CompAmmoUser.LoadAmmo(Thing ammo, bool emptyMag)                             CompAmmoUser.cs:798
     ///   Verse.FleckManager.CreateFleck(FleckCreationData) (vanilla; ProbeHooks.PatchFleck; fleck events)
+    ///   Verse.Thing.TakeDamage(DamageInfo) prefix and postfix (vanilla; ProbeHooks.PatchDamage; damage events)
     ///   AbsolutelyMoreCannons.CompTurretModeSwap.TrySwapMode() (AMC, optional, late)  see ProbeHooks.TryInstallAmcHook
     /// Fields read: exactPosition (private Vector3, backing ExactPosition/Height), shotAngle, shotRotation, shotSpeed,
     ///   FlightTicks, intTicksToImpact, launcher, intendedTarget (ProjectileCE.cs:104-122,66-68,86,100);
@@ -123,6 +124,7 @@ namespace RimTestHarness.Telemetry
                     harmony.Patch(load, postfix: new HarmonyMethod(typeof(ProbeHooks), nameof(ProbeHooks.Post_LoadAmmo)));
                 }
                 ProbeHooks.PatchFleck(harmony, "CE");
+                ProbeHooks.PatchDamage(harmony, "CE");
                 ProbeHooks.Reader = new CeReader();
                 Available = true;
                 InstallLog += "CE probe installed";

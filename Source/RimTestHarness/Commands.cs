@@ -589,22 +589,8 @@ namespace RimTestHarness
                         var frameStart = sw.ElapsedMilliseconds;
                         while (done < n)
                         {
-                            Find.TickManager.DoSingleTick();
+                            SingleTick();
                             done++;
-                            // Because tick pauses TickManager (TickRateMultiplier == 0), PawnTweener.PreDrawPosCalculation
-                            // would otherwise spring-lerp with factor 0 and leave walking pawns' DrawPos frozen at their spawn cell.
-                            if (Find.Maps != null)
-                            {
-                                foreach (var m in Find.Maps)
-                                {
-                                    var pawns = m?.mapPawns?.AllPawnsSpawned;
-                                    if (pawns == null) continue;
-                                    for (int i = 0; i < pawns.Count; i++)
-                                    {
-                                        try { pawns[i]?.Drawer?.tweener?.ResetTweenedPosToRoot(); } catch { }
-                                    }
-                                }
-                            }
                             if (sw.ElapsedMilliseconds - frameStart > budget) break;
                         }
                         return done >= n;
@@ -1004,6 +990,7 @@ namespace RimTestHarness
             ModCommands.Register();
             DefCommands.RegisterAll();
             ObjectCommands.RegisterAll();
+            SampleCommands.RegisterAll();
             ActionCommands.RegisterAll();
             TurretCommands.RegisterAll();
             UiCommands.RegisterAll();
@@ -1033,6 +1020,27 @@ namespace RimTestHarness
             if (comp == null) return null;
             comp.PowerOn = on;
             return comp;
+        }
+
+        /// <summary>
+        /// One game tick with the game paused, as the tick command steps it: TickManager.DoSingleTick, then every spawned
+        /// pawn's tweened position is reset to its root. Because the TickManager is paused (TickRateMultiplier == 0),
+        /// PawnTweener.PreDrawPosCalculation would otherwise spring-lerp with factor 0 and leave walking pawns' DrawPos
+        /// frozen at their spawn cell. Main thread only.
+        /// </summary>
+        internal static void SingleTick()
+        {
+            Find.TickManager.DoSingleTick();
+            if (Find.Maps == null) return;
+            foreach (var m in Find.Maps)
+            {
+                var pawns = m?.mapPawns?.AllPawnsSpawned;
+                if (pawns == null) continue;
+                for (int i = 0; i < pawns.Count; i++)
+                {
+                    try { pawns[i]?.Drawer?.tweener?.ResetTweenedPosToRoot(); } catch { }
+                }
+            }
         }
 
         static TickManager ReqTick()

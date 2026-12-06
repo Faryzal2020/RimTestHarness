@@ -148,6 +148,23 @@ namespace RimTestHarness
             });
         }
 
+        /// <summary>
+        /// read_object's walk (a root as read_object takes it, then a dotted path) as a reader for tick_sample: the path is
+        /// parsed now (a bad segment throws here), the root is resolved and the path walked on every call, so one reader
+        /// can be called after every tick. Returns the raw value; format it with DefCommands.Dump as read_object does.
+        /// </summary>
+        internal static Func<object> PathReader(string root, string path, Args a)
+        {
+            var segs = ParsePath(path);
+            return () =>
+            {
+                var cur = ResolveRoot(root, a);
+                foreach (var seg in segs) cur = Step(cur, seg);
+                if (cur.Static) throw new CommandException("a static: root needs a path (a static member)");
+                return cur.Value;
+            };
+        }
+
         // ------------------------------------------------------------------ roots
 
         static Cursor ResolveRoot(string root, Args a)

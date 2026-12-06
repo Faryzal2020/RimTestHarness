@@ -124,8 +124,14 @@ CREATE INDEX IF NOT EXISTS ix_events_type ON events(type, tick);");
             cmd.ExecuteNonQuery();
         }
 
+        /// <summary>
+        /// Sees every event pushed while it is set, before the ring (so also one the full ring drops). tick_sample sets it
+        /// for the length of its call to collect the events raised in it. Main thread, like the producers.
+        /// </summary>
+        public static Action<Evt> Tap;
+
         // ---- producers (main thread)
-        public void PushEvent(in Evt e) { Events.TryPush(e); }
+        public void PushEvent(in Evt e) { Tap?.Invoke(e); Events.TryPush(e); }
 
         // ---- consumer
         void Loop()

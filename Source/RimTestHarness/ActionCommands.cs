@@ -245,6 +245,9 @@ namespace RimTestHarness
                 var worker = dinfo.Def.Worker;
                 var apply = AccessTools.Method(worker.GetType(), nameof(DamageWorker.Apply), new[] { typeof(DamageInfo), typeof(Thing) })
                     ?? throw new CommandException($"{worker.GetType().FullName} has no Apply(DamageInfo, Thing)");
+                // A worker type that inherits Apply (DamageWorker_Blunt inherits DamageWorker_AddInjury's) gets the method
+                // as seen from the subclass, which Harmony refuses to patch: patch the declaring type's own method.
+                apply = AccessTools.DeclaredMethod(apply.DeclaringType, nameof(DamageWorker.Apply), new[] { typeof(DamageInfo), typeof(Thing) }) ?? apply;
                 if (patched.Add(apply))
                     HarnessMod.Harmony.Patch(apply, prefix: new HarmonyMethod(typeof(DamageWatch), nameof(Pre_Apply)));
                 watching = true; applied = false;
