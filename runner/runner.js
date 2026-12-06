@@ -13,7 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { normalizeError, diffErrors, checkExpect, resolveProbeArgs, packageIdOf, missingMods } from './matrix-lib.js';
+import { resolveProbeArgs, packageIdOf, missingMods, mergedConfig, configKey, runMatrixPlan } from './matrix-lib.js';
+import { createHash } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOD_ROOT = path.resolve(__dirname, '..');
@@ -47,7 +48,7 @@ function kvArgs(pos, opts) {
   for (const [k, v] of Object.entries(opts)) if (!RUNNER_OPTS.has(k)) args[k] = typeof v === 'string' ? autoCast(v) : v;
   return args;
 }
-const RUNNER_OPTS = new Set(['json', 'savedata', 'port', 'timeout', 'db', 'run', 'table', 'raw', 'game', 'exe', 'mods', 'windowed', 'quicktest', 'wait', 'extra', 'version', 'help', 'session', 'follow', 'out', 'only']);
+const RUNNER_OPTS = new Set(['json', 'savedata', 'port', 'timeout', 'db', 'run', 'table', 'raw', 'game', 'exe', 'mods', 'windowed', 'quicktest', 'wait', 'extra', 'version', 'help', 'session', 'follow', 'out', 'only', 'control-cache']);
 
 // ------------------------------------------------------------------ session
 function sessionDirFromOpts(opts) {
@@ -260,7 +261,6 @@ function tailFile(file, n) {
 
 // ------------------------------------------------------------------ matrix
 const MATRIX_DEFAULT_PORT = 18620;
-const MATRIX_DEFAULTS = { wait: 'menu', quicktest: false, timeout: 400, extra: '' };
 
 function gameRunning(exe) {
   if (IS_WIN) return false;
@@ -317,19 +317,6 @@ async function collectErrors(session) {
   return (r.entries ?? []).map(e => String(e.text ?? ''));
 }
 
-function mergedConfig(spec, item) {
-  const d = { ...MATRIX_DEFAULTS, ...(spec.defaults ?? {}) };
-  const cfg = { ...d };
-  for (const k of ['mods', 'extra', 'wait', 'quicktest', 'timeout', 'files']) if (item[k] !== undefined) cfg[k] = item[k];
-  if (!Array.isArray(cfg.mods) || !cfg.mods.length) throw new Error('mods must be a non-empty array');
-  return cfg;
-}
-
-async function runControl(spec, name, runDir, port, opts) {
-  const cfg = mergedConfig(spec, spec.controls[name]);
-  return withGame(cfg, path.join(runDir, safeName(name)), port, opts, async (session) => ({ errors: await collectErrors(session) }));
-}
-
 // packageIds of the mods installed for the game at gameRoot: its Mods folder and the Steam Workshop folder next to it.
 function installedPackageIds(gameRoot) {
   const ids = [];
@@ -352,49 +339,41 @@ function caseSkipped(c, opts) {
   return missing.length ? `not installed: ${missing.join(', ')}` : null;
 }
 
-async function runCase(spec, c, controlResults, runDir, port, opts, usedDirs) {
-  const result = { name: c.name, pass: false, failures: [], errorsTotal: 0, unexpectedErrors: [], probes: {} };
-  try {
-    if (!c.name || typeof c.name !== 'string') throw new Error('case has no name');
-    const skipped = caseSkipped(c, opts);
-    if (skipped) return { ...result, pass: true, skipped };
-    let baselineErrors = [];
-    if (c.baseline !== undefined) {
-      const b = controlResults[c.baseline];
-      if (!b) throw new Error(`baseline control '${c.baseline}' is not defined in the spec`);
-      if (b.error) throw new Error(`baseline control '${c.baseline}' failed: ${b.error}`);
-      baselineErrors = b.errors;
-    }
-    const cfg = mergedConfig(spec, c);
-    let dirName = safeName(c.name); while (usedDirs.has(dirName)) dirName += '_case'; usedDirs.add(dirName);
-    const expect = c.expect ?? {};
-    await withGame(cfg, path.join(runDir, dirName), port, opts, async (session) => {
-      for (const p of c.probes ?? []) {
-        let args;
-        try { args = resolveProbeArgs(p.args, result.probes); }
-        catch (e) { result.probes[p.as] = { error: e.message }; result.failures.push(`probe '${p.as}' (${p.cmd}) failed: ${e.message}`); continue; }
-        const r = await call(session, p.cmd, args, 120000);
-        if (r.ok) result.probes[p.as] = r.result;
-        else { result.probes[p.as] = { error: r.error, type: r.type }; result.failures.push(`probe '${p.as}' (${p.cmd}) failed: ${r.error}`); }
-      }
-      const errors = await collectErrors(session);
-      result.errorsTotal = errors.length;
-      const d = diffErrors(errors, baselineErrors, expect.errorsMatching ?? []);
-      result.unexpectedErrors = d.unexpected;
-      result.failures.push(...d.matchFailures);
-      if (typeof expect.unexpectedErrors === 'number' && d.unexpected.length !== expect.unexpectedErrors)
-        result.failures.push(`unexpected errors: expected ${expect.unexpectedErrors}, got ${d.unexpected.length}`);
-      result.failures.push(...checkExpect(result.probes, expect.probes ?? {}));
-    });
-  } catch (e) {
-    result.failures.push(`case failed to run: ${e.message || e}`.split('\n')[0]);
+// A case's probes against a running game: each probe's result (or its error) under its `as`; a failed probe is a
+// failure of the case.
+async function runProbes(session, c) {
+  const probes = {}; const failures = [];
+  for (const p of c.probes ?? []) {
+    let args;
+    try { args = resolveProbeArgs(p.args, probes); }
+    catch (e) { probes[p.as] = { error: e.message }; failures.push(`probe '${p.as}' (${p.cmd}) failed: ${e.message}`); continue; }
+    const r = await call(session, p.cmd, args, 120000);
+    if (r.ok) probes[p.as] = r.result;
+    else { probes[p.as] = { error: r.error, type: r.type }; failures.push(`probe '${p.as}' (${p.cmd}) failed: ${r.error}`); }
   }
-  result.pass = result.failures.length === 0;
-  return result;
+  return { probes, failures };
+}
+
+// The control cache: one file per control configuration (matrix-lib configKey) in `dir`, holding that control's errors.
+// Matrix invocations given the same folder launch each control configuration once between them. The key is the
+// configuration only (mods, arguments, files), not the installed mods' contents: use a folder for one test run (a gate
+// makes a new one per run), never a long-lived one.
+function controlCache(dir) {
+  if (!dir) return null;
+  const root = path.resolve(dir);
+  fs.mkdirSync(root, { recursive: true });
+  const file = (key) => path.join(root, createHash('sha256').update(key).digest('hex').slice(0, 24) + '.json');
+  return {
+    get: (key) => {
+      try { const v = JSON.parse(fs.readFileSync(file(key), 'utf8')); return v.key === key ? { errors: v.errors } : undefined; }
+      catch { return undefined; }
+    },
+    set: (key, value) => fs.writeFileSync(file(key), JSON.stringify({ key, errors: value.errors, at: new Date().toISOString() }, null, 1)),
+  };
 }
 
 async function cmdMatrix(specFile, opts) {
-  if (!specFile) throw new Error('usage: matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName]');
+  if (!specFile) throw new Error('usage: matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName] [--control-cache=DIR]');
   const spec = JSON.parse(fs.readFileSync(path.resolve(specFile), 'utf8'));
   if (!spec || !Array.isArray(spec.cases)) throw new Error('malformed spec: "cases" array is required');
   spec.controls = spec.controls ?? {};
@@ -403,34 +382,37 @@ async function cmdMatrix(specFile, opts) {
   const runDir = path.join(__dirname, 'runs', `matrix_${stamp}`);
   fs.mkdirSync(runDir, { recursive: true });
   const report = { startedAt: new Date().toISOString(), controls: {}, cases: [] };
-  const controlResults = {};
-  const usedDirs = new Set(Object.keys(spec.controls).map(safeName));
+  const usedDirs = new Set();
   const cases = spec.cases.filter(c => !opts.only || c?.name === opts.only);
   if (opts.only && !cases.length) throw new Error(`no case named '${opts.only}'`);
+  const cacheDir = typeof opts['control-cache'] === 'string' ? opts['control-cache'] : process.env.RIMTEST_CONTROL_CACHE;
   const writeReport = () => { if (opts.out) { fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true }); fs.writeFileSync(path.resolve(opts.out), JSON.stringify(report, null, 2)); } };
   const onSig = async () => { if (currentSession) await killSession(currentSession, 'interrupted').catch(() => { }); process.exit(130); };
   process.on('SIGINT', onSig); process.on('SIGTERM', onSig);
 
-  for (const c of cases) {
-    const name = c?.baseline;
-    if (name === undefined || controlResults[name] || !spec.controls[name]) continue;
-    if (caseSkipped(c, opts)) continue; // a control only its skipped cases need is not run
-    console.error(`matrix: control '${name}'`);
-    try { controlResults[name] = await runControl(spec, name, runDir, port, opts); }
-    catch (e) { controlResults[name] = { errors: [], error: String(e.message || e).split('\n')[0] }; }
-    report.controls[name] = controlResults[name].error ? { errors: [], error: controlResults[name].error } : { errors: controlResults[name].errors };
+  let launches = 0;
+  const r = await runMatrixPlan(spec, cases, {
+    launch: (cfg, label, body) => {
+      let dirName = safeName(label.replace(/^control /, '')); while (usedDirs.has(dirName)) dirName += '_case'; usedDirs.add(dirName);
+      launches++;
+      return withGame(cfg, path.join(runDir, dirName), port, opts, body);
+    },
+    runProbes,
+    collectErrors,
+    cache: controlCache(cacheDir),
+    skipReason: (c) => caseSkipped(c, opts),
+    log: (t) => console.error(`matrix: ${t}`),
+  });
+  for (const [name, c] of Object.entries(r.controls)) report.controls[name] = c.error ? { errors: [], error: c.error } : c.cached ? { errors: c.errors, cached: true } : { errors: c.errors };
+  for (const c of r.cases) {
+    report.cases.push(c);
+    if (c.skipped) { console.error(`matrix: ${c.name}: SKIPPED (${c.skipped})`); continue; }
+    console.error(`matrix: ${c.name}: ${c.pass ? 'PASS' : 'FAIL'}${c.sharedGameWith ? ` (in the game of ${c.sharedGameWith})` : ''}${c.failures.length ? '\n  ' + c.failures.join('\n  ') : ''}`);
   }
-  for (const c of cases) {
-    console.error(`matrix: case '${c?.name}'`);
-    const r = await runCase(spec, c ?? {}, controlResults, runDir, port, opts, usedDirs);
-    report.cases.push(r);
-    if (r.skipped) { console.error(`matrix: ${r.name}: SKIPPED (${r.skipped})`); writeReport(); continue; }
-    console.error(`matrix: ${r.name}: ${r.pass ? 'PASS' : 'FAIL'}${r.failures.length ? '\n  ' + r.failures.join('\n  ') : ''}`);
-    writeReport();
-  }
+  report.launches = launches;
   writeReport();
   const failed = report.cases.filter(c => !c.pass).length;
-  console.error(`matrix: ${report.cases.length - failed}/${report.cases.length} passed; savedata under ${runDir}`);
+  console.error(`matrix: ${report.cases.length - failed}/${report.cases.length} passed; ${launches} game launch(es); savedata under ${runDir}`);
   if (!opts.out) print(report);
   process.exitCode = failed ? 1 : 0;
 }
@@ -467,7 +449,9 @@ function print(obj) { console.log(JSON.stringify(obj, (k, v) => typeof v === 'bi
 const HELP = `RimTestHarness runner
   launch [--mods=a,b,c] [--savedata=DIR] [--port=N] [--windowed=WxH] [--no-quicktest] [--timeout=S] [--wait=playing|menu|port|none] [--extra="-Verbose"]
          [--game=GAME_ROOT] [--exe=PATH_TO_GAME_BINARY]   (or env RIMTEST_GAME_EXE)
-  matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName]   one game per case, errors minus control run
+  matrix <spec.json> [--out=report.json] [--port=N] [--only=caseName] [--control-cache=DIR]   one game per configuration
+         (a control once per configuration, also across invocations given one --control-cache folder or env
+         RIMTEST_CONTROL_CACHE; cases joined by "sameGameAs" in one game), errors minus control run
   stop                         kill the game and supervisor of the current session
   wait [playing|menu|port] [--timeout=S]
   status | help                harness status / command list
