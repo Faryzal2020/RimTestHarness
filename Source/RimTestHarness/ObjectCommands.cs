@@ -87,7 +87,7 @@ namespace RimTestHarness
                     memberType = p.PropertyType;
                     old = p.CanRead ? Invoke(p.GetGetMethod(true), target, new object[0]) : null;
                 }
-                var value = Convert(a.O["value"], memberType);
+                var value = Convert(a.O["value"], memberType, a);
                 object now;
                 if (member is FieldInfo ff) { ff.SetValue(target, value); now = ff.GetValue(target); }
                 else
@@ -356,7 +356,7 @@ namespace RimTestHarness
 
         /// <summary>A JSON value as the member's type: bool, number, string, enum name, def name, thing (thing:&lt;id&gt; or id), a
         /// LocalTargetInfo on a thing (the same forms) or "invalid", null; a JSON array as a new List&lt;T&gt; of such values.</summary>
-        static object Convert(JsonNode node, Type type)
+        static object Convert(JsonNode node, Type type, Args a)
         {
             var under = Nullable.GetUnderlyingType(type);
             if (node == null)
@@ -370,10 +370,25 @@ namespace RimTestHarness
                 // A JSON array sets a new List<T> (each element converted as a value of T) on a member a List<T> fits.
                 Type element = ListElementType(type) ?? throw new CommandException($"a JSON array cannot be assigned to {type.Name} (only to a List<T> member)");
                 var list = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(element));
-                foreach (JsonNode item in array) list.Add(Convert(item, element));
+                foreach (JsonNode item in array) list.Add(Convert(item, element, a));
                 return list;
             }
-            var jv = node as JsonValue ?? throw new CommandException($"value must be a JSON scalar or array for {type.Name}");
+            if (node is JsonObject obj && obj["from"] is JsonObject from)
+            {
+                // {from: {root, path}}: the object read there (as read_object reads it), the same reference.
+                var cur = ResolveRoot(from["root"]?.GetValue<string>() ?? throw new CommandException("from needs a root"), a);
+                foreach (var seg in ParsePath(from["path"]?.GetValue<string>() ?? "")) cur = Step(cur, seg);
+                if (cur.Static) throw new CommandException("from: a static: root needs a path (a static member)");
+                object v = cur.Value;
+                if (v == null)
+                {
+                    if (type.IsValueType && under == null) throw new CommandException($"from: null cannot be assigned to {type.Name}");
+                    return null;
+                }
+                if (!type.IsInstanceOfType(v)) throw new CommandException($"from: a {v.GetType().Name} cannot be assigned to {type.Name}");
+                return v;
+            }
+            var jv = node as JsonValue ?? throw new CommandException($"value must be a JSON scalar, an array or {{from: {{root, path}}}} for {type.Name}");
             string s = jv.TryGetValue<string>(out var str) ? str : null;
             try
             {

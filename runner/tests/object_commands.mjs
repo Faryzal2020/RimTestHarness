@@ -100,6 +100,25 @@ async function run(name) {
     assert.equal(badList.ok, false);
     assert.match(badList.error, /List<T>/);
 
+    // set_member takes a value from another object: {from: {root, path}}, also as a list element, assigns the object
+    // read there (the same reference). The turret def's mod extensions: a new list of its last extension and its first
+    // (the test's game is thrown away after it).
+    const extCount = (await call(port, 'read_object', { root: `thing:${id}`, path: 'def.modExtensions.Count' })).value;
+    assert.ok(extCount >= 2, `the turret def has at least two mod extensions: ${extCount}`);
+    const extClass = async (i) => (await call(port, 'read_object', { root: `thing:${id}`, path: `def.modExtensions[${i}]`, depth: 0 })).type;
+    const first = await extClass(0);
+    const lastClass = await extClass(extCount - 1);
+    const fromExt = (i) => ({ from: { root: `thing:${id}`, path: `def.modExtensions[${i}]` } });
+    await call(port, 'set_member', { root: `thing:${id}`, path: 'def.modExtensions', value: [fromExt(extCount - 1), fromExt(0)] });
+    assert.equal((await call(port, 'read_object', { root: `thing:${id}`, path: 'def.modExtensions.Count' })).value, 2);
+    assert.deepEqual([await extClass(0), await extClass(1)], [lastClass, first]);
+    // A scalar from a member; a value whose type does not fit the member is refused.
+    const scalar = await call(port, 'set_member', { root: comp, path: 'prioritizeClosestEnabled', value: { from: { root: comp, path: 'prioritizeClosestEnabled' } } });
+    assert.equal(scalar.new, scalar.old, 'a scalar from the same member reads back unchanged');
+    const badFrom = await raw(port, 'set_member', { root: comp, path: 'prioritizeClosestEnabled', value: { from: { root: `thing:${id}`, path: 'def' } } });
+    assert.equal(badFrom.ok, false);
+    assert.match(badFrom.error, /cannot be assigned/);
+
     // A map component by type name is an object.
     const smoke = await call(port, 'read_object', { root: 'mapComponent:MapComponent_TurretSmokeManager' });
     assert.ok(smoke.value && typeof smoke.value === 'object' && !Array.isArray(smoke.value), JSON.stringify(smoke).slice(0, 300));
