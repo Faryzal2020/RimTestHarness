@@ -995,6 +995,7 @@ namespace RimTestHarness
             TurretCommands.RegisterAll();
             UiCommands.RegisterAll();
             EconomyCommands.RegisterAll();
+            FaultCommands.RegisterAll();
             Telemetry.TelemetryCommands.RegisterAll();
         }
 
