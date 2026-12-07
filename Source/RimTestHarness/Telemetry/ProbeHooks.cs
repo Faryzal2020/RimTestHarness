@@ -487,6 +487,84 @@ namespace RimTestHarness.Telemetry
             catch (Exception ex) { Note("cookoff_chance hook error: " + ex.Message); }
         }
 
+        // ------------------------------------------------------------ explosions (either probe)
+
+        static bool explosionHookDone;
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Explosion, object> explosionsSeen = new System.Runtime.CompilerServices.ConditionalWeakTable<Explosion, object>();
+
+        /// <summary>
+        /// Patches Verse.Explosion.StartExplosion and the StartExplosion that any loaded subclass of Explosion declares
+        /// itself with <see cref="Post_StartExplosion"/>, and Verse.DamageWorker.ExplosionStart(Explosion, ...) and every
+        /// loaded override of it with <see cref="Post_ExplosionStart"/> (Combat Extended starts its explosions through
+        /// code of its own, which reaches the damage worker's ExplosionStart, not Explosion.StartExplosion). Run when
+        /// loading has finished (every mod assembly is loaded then) and again from telemetry_start; idempotent; without a
+        /// probe nothing is patched. Main thread only.
+        /// </summary>
+        public static void TryInstallExplosionHook(Harmony harmony)
+        {
+            if (explosionHookDone || ProbeName == "none" || harmony == null) return;
+            explosionHookDone = true;
+            try
+            {
+                var post = new HarmonyMethod(typeof(ProbeHooks), nameof(Post_StartExplosion));
+                var postWorker = new HarmonyMethod(typeof(ProbeHooks), nameof(Post_ExplosionStart));
+                int n = 0, w = 0;
+                foreach (var t in GenTypes.AllTypes)
+                {
+                    if (t == null) continue;
+                    bool explosion = typeof(Explosion).IsAssignableFrom(t), worker = typeof(DamageWorker).IsAssignableFrom(t);
+                    if (!explosion && !worker) continue;
+                    foreach (var m in AccessTools.GetDeclaredMethods(t))
+                    {
+                        if (m.IsAbstract) continue;
+                        if (explosion && m.Name == nameof(Explosion.StartExplosion)) { harmony.Patch(m, postfix: post); n++; }
+                        else if (worker && m.Name == nameof(DamageWorker.ExplosionStart) && m.GetParameters().Length > 0 && m.GetParameters()[0].ParameterType == typeof(Explosion)) { harmony.Patch(m, postfix: postWorker); w++; }
+                    }
+                }
+                AppendLog("; explosions: " + n + " StartExplosion and " + w + " DamageWorker.ExplosionStart method(s) patched");
+            }
+            catch (Exception ex)
+            {
+                AppendLog("; explosion hook install failed: " + ex.Message);
+                Log.Warning("[RimTestHarness] explosion hook not installed: " + ex.Message);
+            }
+        }
+
+        /// <summary>The damage worker's ExplosionStart (the flash, heat and shake every explosion gets, whichever code starts it): as <see cref="Post_StartExplosion"/>.</summary>
+        public static void Post_ExplosionStart(Explosion explosion) => Post_StartExplosion(explosion);
+
+        /// <summary>
+        /// explosion event, one per explosion that starts while a run is open, written by the first of Explosion.StartExplosion
+        /// (or a subclass's own) and the damage worker's ExplosionStart to see it (so one explosion writes one event): id = the explosion thing, other_id = its instigator (-1 none), xz = its cell, f1 =
+        /// radius, f2 = damage amount (at the centre), detail = damType|projectile=|weapon=|target=|ap=|shake=|propagation=
+        /// |falloff=|neighbours=|class= (target: the intended target's thing id, -1 none; ap: armour penetration at the
+        /// centre; shake: screenShakeFactor; class: the explosion's type).
+        /// </summary>
+        public static void Post_StartExplosion(Explosion __instance)
+        {
+            if (!TelemetryStore.Active || __instance == null) return;
+            try
+            {
+                var store = Store; if (store == null) return;
+                if (explosionsSeen.TryGetValue(__instance, out _)) return;
+                explosionsSeen.Add(__instance, null);
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                var e = __instance;
+                var pos = e.Position;
+                store.PushEvent(new Evt
+                {
+                    tick = Tick, type = EvType.explosion, id = e.thingIDNumber, otherId = e.instigator?.thingIDNumber ?? -1,
+                    x = pos.x, z = pos.z, f1 = e.radius, f2 = e.damAmount,
+                    detail = (e.damType?.defName ?? "null") + "|projectile=" + (e.projectile?.defName ?? "null") + "|weapon=" + (e.weapon?.defName ?? "null")
+                        + "|target=" + (e.intendedTarget?.thingIDNumber ?? -1) + "|ap=" + e.armorPenetration.ToString("0.####", inv)
+                        + "|shake=" + e.screenShakeFactor.ToString("0.###", inv) + "|propagation=" + e.propagationSpeed.ToString("0.###", inv)
+                        + "|falloff=" + (e.damageFalloff ? "true" : "false") + "|neighbours=" + (e.applyDamageToExplosionCellsNeighbors ? "true" : "false")
+                        + "|class=" + e.GetType().Name,
+                });
+            }
+            catch (Exception ex) { Note("explosion hook error: " + ex.Message); }
+        }
+
         public static void Note(string text)
         {
             var store = Store; if (store == null) return;
