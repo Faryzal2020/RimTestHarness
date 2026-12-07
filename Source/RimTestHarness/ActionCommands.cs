@@ -215,7 +215,7 @@ namespace RimTestHarness
                 return new { id = p.thingIDNumber, isPrisoner = p.IsPrisoner, isSlave = p.IsSlave, hostFaction = p.HostFaction?.Name, hostileToPlayer = p.HostileTo(Faction.OfPlayer) };
             });
 
-            Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell or at a thing, as its class flies. Verse.Projectile classes (vanilla, AMC kernel): Projectile.Launch(launcher, cell centre, target, target, hit flags All). Combat Extended's ProjectileCE: ProjectileCE.Launch(launcher, cell centre, shot angle, shot rotation, height, def speed) with the angle and rotation the projectile's own trajectory worker gives (ShotAngle, ShotRotation) from (cell centre, height) to (target position, targetHeight), and intendedTarget set to the target. args: def, x, z, tx/tz or targetId, launcherId (none), height (CE: 1), targetHeight (CE: 0), mapId. Returns the projectile's id", a =>
+            Commands.Register("launch_projectile", "Spawn a projectile of a def at a cell and launch it at another cell or at a thing, as its class flies. Verse.Projectile classes (vanilla, AMC kernel): Projectile.Launch(launcher, cell centre, target, target, hit flags All, or the ProjectileHitFlags named in hitFlags, e.g. [IntendedTarget, NonTargetPawns] as a pawn's aimed on-target shot has; the result's hitFlags reads them back). Combat Extended's ProjectileCE (hitFlags ignored, null in the result): ProjectileCE.Launch(launcher, cell centre, shot angle, shot rotation, height, def speed) with the angle and rotation the projectile's own trajectory worker gives (ShotAngle, ShotRotation) from (cell centre, height) to (target position, targetHeight), and intendedTarget set to the target. args: def, x, z, tx/tz or targetId, launcherId (none), height (CE: 1), targetHeight (CE: 0), mapId. Returns the projectile's id", a =>
             {
                 var map = Commands.MapArg(a);
                 var defName = a.Req("def");
@@ -231,9 +231,23 @@ namespace RimTestHarness
                 var target = targetThing != null ? new LocalTargetInfo(targetThing) : new LocalTargetInfo(to);
                 var thing = GenSpawn.Spawn(ThingMaker.MakeThing(def), from, map);
                 object angle = null, rotation = null;
+                object hitFlagsOut = null;
                 if (!ce)
                 {
-                    ((Projectile)thing).Launch(launcher, from.ToVector3Shifted(), target, target, ProjectileHitFlags.All, false, null, null);
+                    var flags = ProjectileHitFlags.All;
+                    var names = a.StrList("hitFlags");
+                    if (names != null && names.Length > 0)
+                    {
+                        flags = ProjectileHitFlags.None;
+                        foreach (var n in names)
+                        {
+                            if (!Enum.TryParse(n, false, out ProjectileHitFlags f) || !Enum.IsDefined(typeof(ProjectileHitFlags), f))
+                                throw new CommandException($"no ProjectileHitFlags {n}");
+                            flags |= f;
+                        }
+                    }
+                    ((Projectile)thing).Launch(launcher, from.ToVector3Shifted(), target, target, flags, false, null, null);
+                    hitFlagsOut = ((Projectile)thing).HitFlags.ToString();
                 }
                 else
                 {
@@ -253,7 +267,25 @@ namespace RimTestHarness
                     launch.Invoke(thing, new object[] { launcher, o, shotAngle, shotRotation, height, -1f, null, -1f });
                     angle = shotAngle; rotation = shotRotation;
                 }
-                return new { id = thing.thingIDNumber, def = def.defName, @class = thing.GetType().FullName, from = Commands.Cell(from), to = Commands.Cell(to), targetId = targetThing?.thingIDNumber ?? -1, launcherId = launcher?.thingIDNumber ?? -1, shotAngle = angle, shotRotation = rotation };
+                return new { id = thing.thingIDNumber, def = def.defName, @class = thing.GetType().FullName, from = Commands.Cell(from), to = Commands.Cell(to), targetId = targetThing?.thingIDNumber ?? -1, launcherId = launcher?.thingIDNumber ?? -1, shotAngle = angle, shotRotation = rotation, hitFlags = hitFlagsOut };
+            });
+
+            Commands.Register("shot_report", "The game's own shot report (ShotReport.HitReportFor) of a caster's ranged verb at a target, as the hover tooltip and a vanilla verb's shot use it. args: casterId (a pawn: its attack verb for the target; a turret: its AttackVerb), targetId. Returns {verb, aimOnTargetChance, passCoverChance, totalHitChance, covers: [{id, def, blockChance}]}", a =>
+            {
+                var caster = Commands.ReqThing(a, "casterId");
+                var target = Commands.ReqThing(a, "targetId");
+                Verb verb = caster is Pawn pawn ? pawn.TryGetAttackVerb(target, true) : (caster as Building_Turret)?.AttackVerb;
+                if (verb == null) throw new CommandException($"{caster.def.defName} has no attack verb for {target.def.defName}");
+                var report = ShotReport.HitReportFor(caster, verb, target);
+                var list = AccessTools.Field(typeof(ShotReport), "covers").GetValue(report) as List<CoverInfo> ?? new List<CoverInfo>();
+                return new
+                {
+                    verb = verb.GetType().FullName,
+                    aimOnTargetChance = report.AimOnTargetChance,
+                    passCoverChance = report.PassCoverChance,
+                    totalHitChance = report.TotalEstimatedHitChance,
+                    covers = list.Select(c => new { id = c.Thing?.thingIDNumber ?? -1, def = c.Thing?.def?.defName, blockChance = c.BlockChance }).ToList(),
+                };
             });
 
             Commands.Register("pawn_apparel", "Strips a pawn's worn apparel and/or dresses it. args: id, strip (false: destroys every worn apparel), wear (list of apparel ThingDef names, made of their default stuff and worn with Pawn_ApparelTracker.Wear, replacing what covers the same layers). Returns {id, worn: [defs]}", a =>

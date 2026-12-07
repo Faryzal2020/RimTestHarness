@@ -22,6 +22,8 @@ namespace RimTestHarness.Telemetry
         public abstract int TicksToImpact(object proj);
         public abstract Thing Launcher(object proj);
         public abstract LocalTargetInfo IntendedTarget(object proj);
+        /// <summary>The target the projectile was launched at (vanilla's usedTarget: the cover or the intended target); Invalid where the class has none.</summary>
+        public virtual LocalTargetInfo UsedTarget(object proj) => LocalTargetInfo.Invalid;
         public abstract int Warmup(object turret);
         public abstract int Cooldown(object turret);
         public abstract bool Reloading(object turret);
@@ -93,12 +95,15 @@ namespace RimTestHarness.Telemetry
                     x = p.x, y = p.y, z = p.z, f1 = r.ShotAngle(__instance), f2 = r.ShotRotation(__instance),
                     tx = tgt.IsValid ? tgt.Cell.x : -1, tz = tgt.IsValid ? tgt.Cell.z : -1,
                     targetId = tgt.IsValid ? (tgt.HasThing ? tgt.Thing.thingIDNumber : 0) : -1,
-                    detail = t.def.defName + "|speed=" + r.Speed(__instance).ToString("F2") + "|launcher=" + (launcher?.def?.defName ?? "null") + "|target=" + (tgt.IsValid ? (tgt.HasThing ? tgt.Thing.def.defName + "#" + tgt.Thing.thingIDNumber : "cell") : "none"),
+                    detail = t.def.defName + "|speed=" + r.Speed(__instance).ToString("F2") + "|launcher=" + (launcher?.def?.defName ?? "null") + "|target=" + (tgt.IsValid ? (tgt.HasThing ? tgt.Thing.def.defName + "#" + tgt.Thing.thingIDNumber : "cell") : "none") + UsedText(r.UsedTarget(__instance)),
                 };
                 store.PushEvent(e);
             }
             catch (Exception ex) { Note("launch hook error: " + ex.Message); }
         }
+
+        // "|used=<def>#<id>" or "|used=cell" for a projectile whose class records the target it was launched at; empty otherwise.
+        static string UsedText(LocalTargetInfo used) => !used.IsValid ? "" : "|used=" + (used.HasThing ? used.Thing.def.defName + "#" + used.Thing.thingIDNumber : "cell");
 
         public static void Post_ProjTick(object __instance)
         {

@@ -40,6 +40,7 @@ namespace RimTestHarness.Telemetry
         public static string InstallLog = "";
 
         static AccessTools.FieldRef<Projectile, Vector3> fOrigin, fDestination;
+        static AccessTools.FieldRef<Projectile, LocalTargetInfo> fUsedTarget;
         static AccessTools.FieldRef<Projectile, int> fTicksToImpact;
         static Func<object, float> gStartingTicksToImpact;
         static AccessTools.FieldRef<Building_TurretGun, int> fWarmup, fCooldown;
@@ -102,6 +103,7 @@ namespace RimTestHarness.Telemetry
             public override int TicksToImpact(object proj) => fTicksToImpact((Projectile)proj);
             public override Thing Launcher(object proj) => ((Projectile)proj).Launcher;
             public override LocalTargetInfo IntendedTarget(object proj) => ((Projectile)proj).intendedTarget;
+            public override LocalTargetInfo UsedTarget(object proj) => fUsedTarget((Projectile)proj);
             public override int Warmup(object turret) => fWarmup((Building_TurretGun)turret);
             public override int Cooldown(object turret) => fCooldown((Building_TurretGun)turret);
             public override bool Reloading(object turret) { var r = InfoFor((Building_TurretGun)turret).Reloading; return r != null && r(turret); }
@@ -130,6 +132,7 @@ namespace RimTestHarness.Telemetry
             {
                 fOrigin = AccessTools.FieldRefAccess<Projectile, Vector3>("origin");
                 fDestination = AccessTools.FieldRefAccess<Projectile, Vector3>("destination");
+                fUsedTarget = AccessTools.FieldRefAccess<Projectile, LocalTargetInfo>("usedTarget");
                 fTicksToImpact = AccessTools.FieldRefAccess<Projectile, int>("ticksToImpact");
                 gStartingTicksToImpact = Reflect.Getter<float>(typeof(Projectile), "StartingTicksToImpact");
                 fWarmup = AccessTools.FieldRefAccess<Building_TurretGun, int>("burstWarmupTicksLeft");
