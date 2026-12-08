@@ -303,6 +303,39 @@ namespace RimTestHarness
                 }
                 return new { id = pawn.thingIDNumber, worn = pawn.apparel.WornApparel.Select(x => x.def.defName).ToList() };
             });
+
+            Commands.Register("spawn_drop_pod", "Spawn an incoming DropPodIncoming carrying a generated pawn at a cell. args: x, z, faction (player|hostile|defName, default hostile), ticksToImpact (int, default 180), mapId. Returns {id, def, ticksToImpact, pawnId, faction}", a =>
+            {
+                var map = Commands.MapArg(a);
+                var cell = Commands.CellArg(a, map);
+                var defEnemy = Find.FactionManager.RandomEnemyFaction(allowHidden: false, allowDefeated: false, allowNonHumanlike: false)
+                    ?? Find.FactionManager.RandomEnemyFaction();
+                var faction = Commands.FactionArg(a, "faction", defEnemy ?? Faction.OfPlayer);
+                int ticksToImpact = Math.Max(1, a.Int("ticksToImpact", 180));
+                var kind = faction?.RandomPawnKind()
+                    ?? DefDatabase<PawnKindDef>.GetNamedSilentFail("SpaceRefugee")
+                    ?? DefDatabase<PawnKindDef>.AllDefs.FirstOrDefault(k => k.RaceProps?.Humanlike == true)
+                    ?? throw new CommandException("no PawnKindDef available for drop pod");
+                var pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                    kind, faction, PawnGenerationContext.NonPlayer, forceGenerateNewPawn: true,
+                    allowDead: false, allowDowned: false));
+                var info = new ActiveTransporterInfo();
+                info.innerContainer.TryAdd(pawn);
+                info.openDelay = 110;
+                info.leaveSlag = true;
+                DropPodUtility.MakeDropPodAt(cell, map, info, faction);
+                var pod = cell.GetThingList(map).OfType<DropPodIncoming>().LastOrDefault()
+                    ?? throw new CommandException($"DropPodIncoming was not spawned at ({cell.x}, {cell.z})");
+                pod.ticksToImpact = ticksToImpact;
+                return new
+                {
+                    id = pod.thingIDNumber,
+                    def = pod.def.defName,
+                    ticksToImpact = pod.ticksToImpact,
+                    pawnId = pawn.thingIDNumber,
+                    faction = faction?.Name,
+                };
+            });
         }
 
         static bool IsCeProjectile(Type t)
