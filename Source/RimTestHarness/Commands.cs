@@ -993,6 +993,7 @@ namespace RimTestHarness
             SampleCommands.RegisterAll();
             ActionCommands.RegisterAll();
             TurretCommands.RegisterAll();
+            WorldCommands.RegisterAll();
             UiCommands.RegisterAll();
             EconomyCommands.RegisterAll();
             FaultCommands.RegisterAll();
