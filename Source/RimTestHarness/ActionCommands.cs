@@ -10,7 +10,7 @@ using Verse.AI;
 namespace RimTestHarness
 {
     /// <summary>
-    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, set_roof, clear_area,
+    /// Commands that do something to the game: damage_thing, ignite_thing, pawn_hold, pawn_down, set_roof, clear_area, designate_cells,
     /// set_guest_status, launch_projectile.
     /// The Harmony patches they need (the damage watch, the hold) are installed on first use, so a run that never calls
     /// them carries none of them.
@@ -189,6 +189,45 @@ namespace RimTestHarness
                     if (terrain != null) { map.terrainGrid.SetTerrain(c, terrain); terrainSet++; }
                 }
                 return new { cells = cells.Count, thingsDestroyed = destroyed, roofsRemoved = roofs, terrainSet };
+            });
+
+            Commands.Register("designate_cells", "Use a cell tool of the architect menu (a Designator) on a rectangle, as a player dragging it would: the tool is looked up among the resolved designators of every DesignationCategoryDef (dropdown entries too), so a tool that is in no menu is an error; each cell inside the map is asked CanDesignateCell and, when accepted, given to DesignateSingleCell. A cell outside the map is refused without asking. args: designator (the tool's class, simple or full name), x, z (the south-west cell), w, h, mapId (must be the map on screen: a tool acts on Find.CurrentMap). Returns designator (full class name), category (the menu's def name), accepted, refused", a =>
+            {
+                var map = Commands.MapArg(a);
+                if (map != Find.CurrentMap) throw new CommandException($"map {map.uniqueID} is not the map on screen; a designator acts on Find.CurrentMap");
+                var name = a.Req("designator");
+                int x0 = a.ReqInt("x"), z0 = a.ReqInt("z"), w = a.ReqInt("w"), h = a.ReqInt("h");
+                if (w < 1 || h < 1) throw new CommandException("w and h must be at least 1");
+                Designator tool = null;
+                DesignationCategoryDef category = null;
+                foreach (var cat in DefDatabase<DesignationCategoryDef>.AllDefsListForReading)
+                {
+                    foreach (var top in cat.AllResolvedDesignators)
+                    {
+                        IEnumerable<Designator> entries = top is Designator_Dropdown dd ? dd.Elements : new[] { top };
+                        foreach (var d in entries)
+                        {
+                            var type = d.GetType();
+                            if (type.Name != name && type.FullName != name) continue;
+                            tool = d;
+                            category = cat;
+                            break;
+                        }
+                        if (tool != null) break;
+                    }
+                    if (tool != null) break;
+                }
+                if (tool == null) throw new CommandException("no designator of class " + name + " in any DesignationCategoryDef");
+                int accepted = 0, refused = 0;
+                for (int z = z0; z < z0 + h; z++)
+                    for (int x = x0; x < x0 + w; x++)
+                    {
+                        var c = new IntVec3(x, 0, z);
+                        if (!c.InBounds(map) || !tool.CanDesignateCell(c).Accepted) { refused++; continue; }
+                        tool.DesignateSingleCell(c);
+                        accepted++;
+                    }
+                return new { designator = tool.GetType().FullName, category = category.defName, accepted, refused };
             });
 
             Commands.Register("set_guest_status","Make a pawn a prisoner, guest or slave of a faction, or none of these (Pawn_GuestTracker.SetGuestStatus). args: id, status (Prisoner, Guest, Slave or none), faction (player, or a faction def name or name; not used for none). Returns isPrisoner, isSlave, hostFaction, hostileToPlayer", a =>
