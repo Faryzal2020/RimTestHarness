@@ -636,7 +636,7 @@ namespace RimTestHarness
                 return new { path = node.Path, count = list.Count, nodes = list };
             });
 
-            Register("debug_action", "Invoke a debug action by path (Dialog_Debug.GetNode). args: path, pawnId (for ToolMapForPawns)", a =>
+            Register("debug_action", "Invoke a debug action by path (Dialog_Debug.GetNode). args: path, pawnId (for ToolMapForPawns), x+z (for ToolMap: the tool is used on that cell of the map on screen, as a click there would; UI.MouseCell() answers that cell while it runs)", a =>
             {
                 var path = a.Req("path");
                 var node = Dialog_Debug.GetNode(path) ?? throw new CommandException("no debug action at path: " + path + ". Use list_debug_actions to browse.");
@@ -649,6 +649,15 @@ namespace RimTestHarness
                     return new { invoked = node.Path, type = node.actionType.ToString(), pawn = pawn.thingIDNumber, newLogEntries = LogCapture.Next - before, openedWindows = OpenedWindows(windowsBefore) };
                 }
                 if (node.action == null) throw new CommandException($"node '{node.Path}' has no direct action (type {node.actionType}, {node.children.Count} children)");
+                if (node.actionType == DebugActionType.ToolMap && a.Has("x") && a.Has("z"))
+                {
+                    var map = Find.CurrentMap ?? throw new CommandException("no map on screen (Find.CurrentMap is null)");
+                    var cell = CellArg(a, map);
+                    ForcedMouseCell.Run(cell, node.action);
+                    return new { invoked = node.Path, type = node.actionType.ToString(), x = cell.x, z = cell.z, newLogEntries = LogCapture.Next - before, openedWindows = OpenedWindows(windowsBefore) };
+                }
+                if (node.actionType == DebugActionType.ToolMap)
+                    throw new CommandException($"node '{node.Path}' is a ToolMap tool that reads the mouse cell: pass x and z, the cell to use it on");
                 if (node.actionType != DebugActionType.Action)
                     throw new CommandException($"node '{node.Path}' is a {node.actionType} tool that reads the mouse cell; the harness cannot invoke it headless");
                 node.action();
@@ -1145,6 +1154,36 @@ namespace RimTestHarness
         static bool? SafeWindowsForcePause() { try { return Find.WindowStack?.WindowsForcePause; } catch { return null; } }
         static List<string> SafeWindowTypes() { try { return Find.WindowStack?.Windows.Select(w => w.GetType().Name).ToList(); } catch { return null; } }
         static string SafeLogPath() { try { return Application.consoleLogPath; } catch { return null; } }
+    }
+
+    /// <summary>
+    /// Makes UI.MouseCell() answer a chosen cell while a ToolMap debug action runs (debug_action with x and z): such a tool
+    /// reads the cell under the mouse, which headless is nowhere. The prefix is installed on first use and does nothing
+    /// outside Run. A tool that reads UI.MouseMapPosition() or the mouse position itself is not covered.
+    /// </summary>
+    static class ForcedMouseCell
+    {
+        static bool installed;
+        static IntVec3? cell;
+
+        public static void Run(IntVec3 at, Action tool)
+        {
+            if (!installed)
+            {
+                HarnessMod.Harmony.Patch(HarmonyLib.AccessTools.Method(typeof(UI), nameof(UI.MouseCell)), prefix: new HarmonyLib.HarmonyMethod(typeof(ForcedMouseCell), nameof(Prefix)));
+                installed = true;
+            }
+            cell = at;
+            try { tool(); }
+            finally { cell = null; }
+        }
+
+        static bool Prefix(ref IntVec3 __result)
+        {
+            if (cell == null) return true;
+            __result = cell.Value;
+            return false;
+        }
     }
 
     /// <summary>
