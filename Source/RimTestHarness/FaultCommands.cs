@@ -17,6 +17,7 @@ namespace RimTestHarness
         {
             public string Name;
             public MethodBase Method;
+            public Type ExceptionType;
             public int Calls;
             public int Thrown;
             public int Remaining;
@@ -26,11 +27,12 @@ namespace RimTestHarness
 
         public static void RegisterAll()
         {
-            Commands.Register("fault_inject", "Make a method throw an InvalidOperationException (message 'RimTestHarness fault_inject: <method>') for its next `times` calls, counting every call (fault_status). args: method (Full.TypeName:Method, any visibility; an overloaded name is refused), times (1, at least 1). Injecting again resets the counts. Returns {method, times}", a =>
+            Commands.Register("fault_inject", "Make a method throw an exception (default InvalidOperationException, message 'RimTestHarness fault_inject: <method>') for its next `times` calls, counting every call (fault_status). args: method (Full.TypeName:Method, any visibility; an overloaded name is refused), times (1, at least 1), exceptionType (optional System.Exception subclass name; bare names also try System.<name>). Injecting again resets the counts. Returns {method, times, exceptionType}", a =>
             {
                 string name = a.Req("method");
                 int times = a.Int("times", 1);
                 if (times < 1) throw new CommandException("times must be at least 1");
+                Type exType = ResolveExceptionType(a.Str("exceptionType", null));
                 MethodBase method = Resolve(name);
                 if (!Faults.TryGetValue(method, out Fault f))
                 {
@@ -39,17 +41,19 @@ namespace RimTestHarness
                     Faults[method] = f;
                 }
 
+                f.ExceptionType = exType;
                 f.Calls = 0;
                 f.Thrown = 0;
                 f.Remaining = times;
-                return new { method = name, times };
+                return new { method = name, times, exceptionType = exType.FullName };
             });
 
-            Commands.Register("fault_status", "The methods fault_inject made throw: calls counted since the injection, throws made, throws remaining. args: clear (false: true removes every fault patch and forgets them, after reading). Returns {faults:[{method, calls, thrown, remaining}], cleared}", a =>
+            Commands.Register("fault_status", "The methods fault_inject made throw: calls counted since the injection, throws made, throws remaining. args: clear (false: true removes every fault patch and forgets them, after reading). Returns {faults:[{method, exceptionType, calls, thrown, remaining}], cleared}", a =>
             {
                 var rows = Faults.Values.Select(f => new Dictionary<string, object>
                 {
                     ["method"] = f.Name,
+                    ["exceptionType"] = (f.ExceptionType ?? typeof(InvalidOperationException)).FullName,
                     ["calls"] = f.Calls,
                     ["thrown"] = f.Thrown,
                     ["remaining"] = f.Remaining,
@@ -69,6 +73,19 @@ namespace RimTestHarness
 
                 return new Dictionary<string, object> { ["faults"] = rows, ["cleared"] = cleared };
             });
+        }
+
+        static Type ResolveExceptionType(string exName)
+        {
+            if (string.IsNullOrEmpty(exName)) return typeof(InvalidOperationException);
+            Type exType = AccessTools.TypeByName(exName)
+                ?? (!exName.Contains(".") ? AccessTools.TypeByName("System." + exName) : null);
+            if (exType == null) throw new CommandException($"no exception type '{exName}'");
+            if (!typeof(Exception).IsAssignableFrom(exType) || exType.IsAbstract)
+                throw new CommandException($"'{exType.FullName}' is not a concrete Exception");
+            if (exType.GetConstructor(new[] { typeof(string) }) == null && exType.GetConstructor(Type.EmptyTypes) == null)
+                throw new CommandException($"'{exType.FullName}' has no public (string) or parameterless constructor");
+            return exType;
         }
 
         static MethodBase Resolve(string name)
@@ -92,7 +109,11 @@ namespace RimTestHarness
             if (f.Remaining <= 0) return;
             f.Remaining--;
             f.Thrown++;
-            throw new InvalidOperationException("RimTestHarness fault_inject: " + f.Name);
+            Type exType = f.ExceptionType ?? typeof(InvalidOperationException);
+            string message = "RimTestHarness fault_inject: " + f.Name;
+            throw exType.GetConstructor(new[] { typeof(string) }) != null
+                ? (Exception)Activator.CreateInstance(exType, message)
+                : (Exception)Activator.CreateInstance(exType);
         }
     }
 }

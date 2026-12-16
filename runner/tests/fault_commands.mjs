@@ -48,13 +48,25 @@ try {
   const patches = await call(port, 'harmony_patches', { owner: 'rimtestharness' });
   assert.deepEqual(patches.patches.filter((p) => p.includes('FaultCommands')), []);
 
-  // Errors: an unknown type or method, an overloaded name, a bad count.
+  // Custom exceptionType (TODO 166): e.g. System.MissingMemberException.
+  const exRes = await call(port, 'fault_inject', { method: 'Verse.Thing:TakeDamage', times: 1, exceptionType: 'System.MissingMemberException' });
+  assert.equal(exRes.exceptionType, 'System.MissingMemberException');
+  const exHit = await raw(port, 'damage_thing', hit);
+  assert.equal(exHit.ok, false, JSON.stringify(exHit));
+  assert.match(exHit.error, /MissingMemberException|fault_inject/, exHit.error);
+  const exStatus = await call(port, 'fault_status', {});
+  assert.equal(exStatus.faults[0]?.exceptionType, 'System.MissingMemberException');
+  await call(port, 'fault_status', { clear: true });
+
+  // Errors: an unknown type or method, an overloaded name, a bad count, an invalid exceptionType.
   for (const [args, re] of [
     [{ method: 'Verse.NoSuchType:Foo' }, /no type/],
     [{ method: 'Verse.Thing:NoSuchMethod' }, /no method/],
     [{ method: 'Verse.GenSpawn:Spawn' }, /overload/],
     [{ method: 'Verse.Thing' }, /TypeName:Method/],
     [{ method: 'Verse.Thing:TakeDamage', times: 0 }, /times/],
+    [{ method: 'Verse.Thing:TakeDamage', exceptionType: 'System.NoSuchException' }, /no exception type/],
+    [{ method: 'Verse.Thing:TakeDamage', exceptionType: 'System.String' }, /not a concrete Exception/],
   ]) {
     const e = await raw(port, 'fault_inject', args);
     assert.equal(e.ok, false, JSON.stringify(args));
